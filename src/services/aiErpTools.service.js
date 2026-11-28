@@ -6,6 +6,8 @@ const Customer = require("../modules/customers/customer.model");
 const Supplier = require("../modules/suppliers/supplier.model");
 const SupplierPayment = require("../modules/supplier-payments/supplierPayment.model");
 const CustomerReceipt = require("../modules/customer-receipts/customerReceipt.model");
+const Tenant = require("../models/Tenant");
+const Bank = require("../modules/banks/bank.model");
 const { calculateCashflow } = require("./aiCashflow.service");
 
 function escapeRegex(str) {
@@ -13,16 +15,18 @@ function escapeRegex(str) {
 }
 
 /**
- * 1. Customer Outstanding Balance
+ * 1. Customer Outstanding Balance (Supports single customer or admin overview)
  */
-async function getCustomerOutstanding({ tenantId, customerName }) {
+async function getCustomerOutstanding({ tenantId, customerName, customerId }) {
   const baseMatch = {
     tenantId: new mongoose.Types.ObjectId(tenantId),
     paymentStatus: { $ne: "PAID" },
     status: { $ne: "cancelled" },
   };
 
-  if (customerName) {
+  if (customerId && mongoose.isObjectIdOrHexString(customerId)) {
+    baseMatch.customerId = new mongoose.Types.ObjectId(customerId);
+  } else if (customerName) {
     baseMatch.customerName = new RegExp(escapeRegex(customerName), "i");
   }
 
@@ -31,7 +35,7 @@ async function getCustomerOutstanding({ tenantId, customerName }) {
     .sort({ invoiceDate: -1 })
     .lean();
 
-  if (customerName && invoices.length > 0) {
+  if ((customerId || customerName) && invoices.length > 0) {
     let totalOutstandingPaise = 0;
     const unpaidList = [];
 
@@ -56,10 +60,22 @@ async function getCustomerOutstanding({ tenantId, customerName }) {
       totalOutstanding: totalRupees,
       unpaidInvoicesCount: unpaidList.length,
       unpaidInvoices: unpaidList.slice(0, 5),
-      summary: `Customer *${matchedCustomerName}* has a total outstanding of *₹${totalRupees.toLocaleString("en-IN")}* across ${unpaidList.length} invoice(s).`,
+      summary: `👤 *${matchedCustomerName}*\n💰 Total Pending: *₹${totalRupees.toLocaleString("en-IN")}*\n📄 Unpaid Invoices: *${unpaidList.length}*`,
     };
   }
 
+  if (customerId || customerName) {
+    return {
+      found: true,
+      customerName: customerName || "Customer",
+      totalOutstanding: 0,
+      unpaidInvoicesCount: 0,
+      unpaidInvoices: [],
+      summary: `✅ No pending payments found for *${customerName || "your account"}*. All invoices are fully paid!`,
+    };
+  }
+
+  // General aggregation (Only for ADMIN users!)
   const grouped = await SalesInvoice.aggregate([
     { $match: baseMatch },
     {
@@ -395,9 +411,341 @@ async function getPartyDetails({ tenantId, name }) {
   };
 }
 
+/**
+ * 6. Customer's Own Invoices lookup (Specific invoice or recent list)
+ */
+async function getCustomerOwnInvoices({ tenantId, customerId, customerName, invoiceNumber }) {
+  const query = {
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+    status: { $ne: "cancelled" },
+  };
+
+  if (customerId && mongoose.isObjectIdOrHexString(customerId)) {
+    query.customerId = new mongoose.Types.ObjectId(customerId);
+  } else if (customerName) {
+    query.customerName = new RegExp(escapeRegex(customerName), "i");
+  }
+
+  if (invoiceNumber) {
+    query.invoiceNumber = new RegExp(escapeRegex(invoiceNumber.trim()), "i");
+    const inv = await SalesInvoice.findOne(query).lean();
+    if (!inv) {
+      return {
+        found: false,
+        summary: `Invoice *#${invoiceNumber}* was not found on your account.`,
+      };
+    }
+
+    const total = (Number(inv.totalAmountPaise) || 0) / 100;
+    const paid = (Number(inv.paidAmountPaise) || 0) / 100;
+    const balance = Math.max(0, total - paid);
+    const dateStr = inv.invoiceDate ? new Date(inv.invoiceDate).toISOString().slice(0, 10) : "-";
+
+    const itemLines = (inv.items || [])
+      .map((it) => {
+        const rate = (Number(it.unitRatePaise) || 0) / 100;
+        return `   • ${it.productName}: ${it.quantity} ${it.unit || "NOS"} @ ₹${rate.toLocaleString("en-IN")}`;
+      })
+      .slice(0, 8);
+
+    const lines = [
+      `📄 *Invoice #${inv.invoiceNumber}*`,
+      `📅 Date: ${dateStr}`,
+      `📊 Payment Status: *${inv.paymentStatus || "UNPAID"}*`,
+      ``,
+      `Items:`,
+      itemLines.join("\n") || "   • Goods / Services",
+      ``,
+      `💰 *Total Amount:* ₹${total.toLocaleString("en-IN")}`,
+      `✅ *Paid Amount:* ₹${paid.toLocaleString("en-IN")}`,
+      balance > 0 ? `⚠️ *Pending Balance:* ₹${balance.toLocaleString("en-IN")}` : `🎉 *Fully Paid!*`,
+    ];
+
+    return {
+      found: true,
+      invoice: inv,
+      summary: lines.join("\n"),
+    };
+  }
+
+  // Fetch recent invoices
+  const invoices = await SalesInvoice.find(query)
+    .select("invoiceNumber invoiceDate totalAmountPaise paidAmountPaise paymentStatus items")
+    .sort({ invoiceDate: -1, createdAt: -1 })
+    .limit(5)
+    .lean();
+
+  if (!invoices || invoices.length === 0) {
+    return {
+      found: false,
+      summary: "You don't have any sales invoices on record yet.",
+    };
+  }
+
+  const list = invoices.map((inv) => {
+    const total = (Number(inv.totalAmountPaise) || 0) / 100;
+    const paid = (Number(inv.paidAmountPaise) || 0) / 100;
+    const bal = Math.max(0, total - paid);
+    const d = inv.invoiceDate ? new Date(inv.invoiceDate).toISOString().slice(0, 10) : "-";
+    const statusIcon = inv.paymentStatus === "PAID" ? "✅" : bal > 0 ? "⏳" : "•";
+    return `${statusIcon} *#${inv.invoiceNumber}* (${d}): ₹${total.toLocaleString("en-IN")}${bal > 0 ? ` (Due: ₹${bal.toLocaleString("en-IN")})` : " (Paid)"}`;
+  });
+
+  return {
+    found: true,
+    invoices,
+    summary: `📄 *Recent Invoices:*\n\n${list.join("\n")}\n\n_Tip: Reply with "Invoice #<number>" to see itemized details._`,
+  };
+}
+
+/**
+ * 7. Customer's Own Payment Receipts lookup
+ */
+async function getCustomerOwnReceipts({ tenantId, customerId, customerName }) {
+  const query = {
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+  };
+
+  if (customerId && mongoose.isObjectIdOrHexString(customerId)) {
+    query.customerId = new mongoose.Types.ObjectId(customerId);
+  } else if (customerName) {
+    query.customerName = new RegExp(escapeRegex(customerName), "i");
+  }
+
+  const receipts = await CustomerReceipt.find(query)
+    .select("receiptNumber receiptDate amountPaise receiptMethod allocations notes")
+    .sort({ receiptDate: -1, createdAt: -1 })
+    .limit(5)
+    .lean();
+
+  if (!receipts || receipts.length === 0) {
+    return {
+      found: false,
+      summary: "No payment receipts found on your account.",
+    };
+  }
+
+  const list = receipts.map((rc) => {
+    const amt = (Number(rc.amountPaise) || 0) / 100;
+    const d = rc.receiptDate ? new Date(rc.receiptDate).toISOString().slice(0, 10) : "-";
+    const mode = rc.receiptMethod || "Bank/UPI";
+    return `• *Receipt #${rc.receiptNumber}* (${d}): *₹${amt.toLocaleString("en-IN")}* via ${mode}`;
+  });
+
+  return {
+    found: true,
+    receipts,
+    summary: `📥 *Recent Payment Receipts:*\n\n${list.join("\n")}`,
+  };
+}
+
+/**
+ * 8. Supplier's Own Bills lookup
+ */
+async function getSupplierOwnBills({ tenantId, supplierId, supplierName }) {
+  const query = {
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+    status: { $ne: "cancelled" },
+  };
+
+  if (supplierId && mongoose.isObjectIdOrHexString(supplierId)) {
+    query.supplierId = new mongoose.Types.ObjectId(supplierId);
+  } else if (supplierName) {
+    query.supplierName = new RegExp(escapeRegex(supplierName), "i");
+  }
+
+  const bills = await PurchaseBill.find(query)
+    .select("billNumber billDate totalAmountPaise paidAmountPaise paymentStatus")
+    .sort({ billDate: -1, createdAt: -1 })
+    .limit(5)
+    .lean();
+
+  if (!bills || bills.length === 0) {
+    return {
+      found: false,
+      summary: "No purchase bills recorded for your account.",
+    };
+  }
+
+  const list = bills.map((b) => {
+    const total = (Number(b.totalAmountPaise) || 0) / 100;
+    const paid = (Number(b.paidAmountPaise) || 0) / 100;
+    const bal = Math.max(0, total - paid);
+    const d = b.billDate ? new Date(b.billDate).toISOString().slice(0, 10) : "-";
+    return `• *Bill #${b.billNumber}* (${d}): ₹${total.toLocaleString("en-IN")}${bal > 0 ? ` (Pending: ₹${bal.toLocaleString("en-IN")})` : " (Settled)"}`;
+  });
+
+  return {
+    found: true,
+    bills,
+    summary: `🏭 *Recent Purchase Bills:*\n\n${list.join("\n")}`,
+  };
+}
+
+/**
+ * 9. Supplier's Own Payments lookup
+ */
+async function getSupplierOwnPayments({ tenantId, supplierId, supplierName }) {
+  const query = {
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+  };
+
+  if (supplierId && mongoose.isObjectIdOrHexString(supplierId)) {
+    query.supplierId = new mongoose.Types.ObjectId(supplierId);
+  } else if (supplierName) {
+    query.supplierName = new RegExp(escapeRegex(supplierName), "i");
+  }
+
+  const payments = await SupplierPayment.find(query)
+    .select("paymentNumber paymentDate amountPaise paymentMethod notes")
+    .sort({ paymentDate: -1, createdAt: -1 })
+    .limit(5)
+    .lean();
+
+  if (!payments || payments.length === 0) {
+    return {
+      found: false,
+      summary: "No payments recorded to your account yet.",
+    };
+  }
+
+  const list = payments.map((p) => {
+    const amt = (Number(p.amountPaise) || 0) / 100;
+    const d = p.paymentDate ? new Date(p.paymentDate).toISOString().slice(0, 10) : "-";
+    const mode = p.paymentMethod || "Bank";
+    return `• *Voucher #${p.paymentNumber}* (${d}): *₹${amt.toLocaleString("en-IN")}* via ${mode}`;
+  });
+
+  return {
+    found: true,
+    payments,
+    summary: `💸 *Recent Payments Made to You:*\n\n${list.join("\n")}`,
+  };
+}
+
+/**
+ * 10. Official Company Bank & Payment Details for Payments
+ */
+async function getCompanyBankDetails({ tenantId }) {
+  const tenant = await Tenant.findById(tenantId).lean();
+  if (!tenant) {
+    return { found: false, summary: "Bank details are not configured yet." };
+  }
+
+  const activeBanks = await Bank.find({
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+    status: "ACTIVE",
+    isDeleted: false,
+  }).lean();
+
+  const primaryBank = activeBanks[0] || null;
+  const tBank = tenant.bank || {};
+  const upiId = tenant.upi || "";
+
+  const bankName = primaryBank?.bankName || tBank.name || "Main Bank";
+  const accName = primaryBank?.accountHolderName || primaryBank?.accountName || tenant.businessName;
+  const accNo = primaryBank?.accountNumber || tBank.accountNo || "";
+  const ifsc = primaryBank?.ifscCode || tBank.ifsc || "";
+  const branch = primaryBank?.branchName || tBank.branch || "";
+
+  const lines = [
+    `🏦 *Official Bank & Payment Details*`,
+    `🏢 *Business:* ${tenant.businessName}`,
+    ``,
+    accName ? `• *Account Name:* ${accName}` : null,
+    bankName ? `• *Bank Name:* ${bankName}` : null,
+    accNo ? `• *Account Number:* \`${accNo}\`` : null,
+    ifsc ? `• *IFSC Code:* \`${ifsc}\`` : null,
+    branch ? `• *Branch:* ${branch}` : null,
+    upiId ? `• *UPI ID / VPA:* \`${upiId}\`` : null,
+    ``,
+    `💬 _Please reply with your payment screenshot or transaction reference number once transfer is complete!_`,
+  ].filter(Boolean);
+
+  return {
+    found: true,
+    bankDetails: { bankName, accName, accNo, ifsc, branch, upiId },
+    summary: lines.join("\n"),
+  };
+}
+
+/**
+ * 11. Safe Product Catalog & Price Inquiry (Zero leakage of cost/purchase price)
+ */
+async function getPublicProductCatalog({ tenantId, search }) {
+  const query = {
+    tenantId: new mongoose.Types.ObjectId(tenantId),
+    status: "ACTIVE",
+    isDeleted: { $ne: true },
+  };
+
+  if (search) {
+    const rx = new RegExp(escapeRegex(search.trim()), "i");
+    query.$or = [{ name: rx }, { productCode: rx }, { category: rx }];
+  }
+
+  const products = await Product.find(query)
+    .select("name productCode unit salePrice currentStock trackInventory")
+    .limit(8)
+    .lean();
+
+  if (!products || products.length === 0) {
+    return {
+      found: false,
+      summary: search
+        ? `Sorry, we couldn't find any products matching "${search}".`
+        : `No active products available currently.`,
+    };
+  }
+
+  const list = products.map((p) => {
+    const price = Number(p.salePrice || 0);
+    const inStock = p.trackInventory === false || (p.currentStock ?? 0) > 0;
+    const stockStatus = inStock ? "In Stock" : "Limited Stock";
+    return `• *${p.name}*: ₹${price.toLocaleString("en-IN")} per ${p.unit || "NOS"} (${stockStatus})`;
+  });
+
+  return {
+    found: true,
+    products,
+    summary: `📦 *Available Products & Pricing:*\n\n${list.join("\n")}`,
+  };
+}
+
+/**
+ * 12. Company Profile, Contact & Address Info
+ */
+async function getCompanyInfo({ tenantId }) {
+  const tenant = await Tenant.findById(tenantId).lean();
+  if (!tenant) return { found: false, summary: "Company info not found." };
+
+  const lines = [
+    `🏢 *${tenant.businessName}*`,
+    tenant.tagline ? `_${tenant.tagline}_\n` : null,
+    tenant.address ? `📍 *Address:* ${tenant.address}` : null,
+    tenant.city ? `🏙️ *City:* ${tenant.city}${tenant.state ? ", " + tenant.state : ""} - ${tenant.pincode || ""}` : null,
+    tenant.phone ? `📞 *Phone:* ${tenant.phone}` : null,
+    tenant.email ? `✉️ *Email:* ${tenant.email}` : null,
+    tenant.gstNo ? `🧾 *GSTIN:* ${tenant.gstNo}` : null,
+  ].filter(Boolean);
+
+  return {
+    found: true,
+    info: tenant,
+    summary: lines.join("\n"),
+  };
+}
+
 module.exports = {
   getCustomerOutstanding,
+  getCustomerOwnInvoices,
+  getCustomerOwnReceipts,
   getSupplierOutstanding,
+  getSupplierOwnBills,
+  getSupplierOwnPayments,
+  getCompanyBankDetails,
+  getPublicProductCatalog,
+  getCompanyInfo,
   getLowStockItems,
   getProductStock,
   getPartyDetails,

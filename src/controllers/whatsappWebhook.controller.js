@@ -63,15 +63,19 @@ exports.receive = async (req, res) => {
         const value = change.value || {};
 
         /* 1. Handle incoming customer messages -> Pass to AI Bot */
+        const metadata = value.metadata || {};
+        const businessPhoneId = metadata.phone_number_id;
+
         for (const msg of value.messages || []) {
           if (msg.type === "text") {
             const senderPhone = msg.from;
             const userText = msg.text?.body;
-            console.log(`[Meta Webhook] Received incoming text from ${senderPhone}: "${userText}"`);
+            console.log(`[Meta Webhook] Received incoming text from ${senderPhone} to phoneId ${businessPhoneId}: "${userText}"`);
 
             handleIncomingWhatsAppMessage({
               phone: senderPhone,
               message: userText,
+              businessPhoneId,
             }).catch((e) => console.error("[Meta Webhook] AI processor error:", e));
           }
         }
