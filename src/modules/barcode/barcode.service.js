@@ -35,7 +35,7 @@ const validateBarcode = (raw) => {
 // fields the scanner / sales order needs from a product
 const PRODUCT_FIELDS = {
   name: 1, productCode: 1, type: 1, unit: 1,
-  salePrice: 1, purchasePrice: 1, gstRate: 1, status: 1,
+  salePrice: 1, purchasePrice: 1, gstRate: 1, status: 1, barcode: 1,
 };
 
 /* ---- lookup: single indexed read, projection only ---- */
@@ -45,14 +45,38 @@ const lookupBarcode = async ({ models, tenantId, barcode }) => {
     { tenantId, barcode: code, isActive: true },
     { productId: 1, packagingName: 1, conversionQuantity: 1, unit: 1, barcodeType: 1 },
   ).lean();
-  if (!map) return null;
+  if (map) {
+    const product = await models.Product.findOne(
+      { _id: map.productId, tenantId, isDeleted: false },
+      PRODUCT_FIELDS,
+    ).lean();
+    if (product) return { mapping: map, product };
+  }
 
-  const product = await models.Product.findOne(
-    { _id: map.productId, tenantId, isDeleted: false },
+  // Fallback: check models.Product directly by barcode or productCode
+  const directProduct = await models.Product.findOne(
+    {
+      tenantId,
+      isDeleted: false,
+      $or: [{ barcode: code }, { productCode: code }],
+    },
     PRODUCT_FIELDS,
   ).lean();
-  if (!product) return null;
-  return { mapping: map, product };
+
+  if (directProduct) {
+    return {
+      mapping: {
+        productId: directProduct._id,
+        packagingName: "Unit",
+        conversionQuantity: 1,
+        unit: directProduct.unit || "PCS",
+        barcodeType: "CODE128",
+      },
+      product: directProduct,
+    };
+  }
+
+  return null;
 };
 
 /* ---- register (idempotent, tenant-safe) ---- */
