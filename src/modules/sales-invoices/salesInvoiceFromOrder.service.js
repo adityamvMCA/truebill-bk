@@ -615,6 +615,8 @@ const createInvoiceFromSalesOrder = async ({
             ...totals,
             ewayBillRequired: isEwayBillRequired({ items }),
             paidAmountPaise: 0,
+            returnedAmountPaise: 0,
+            customerCreditAmountPaise: 0,
 
             outstandingAmountPaise: totals.totalAmountPaise,
 

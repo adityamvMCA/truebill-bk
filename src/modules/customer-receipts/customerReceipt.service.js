@@ -17,6 +17,10 @@ const {
 const NotificationService = require("../../services/notificationService");
 
 const { getNextSequence } = require("../../utils/sequenceGenerator");
+const {
+  deriveSalesInvoiceBalances,
+  assertSalesInvoiceBalances,
+} = require("../../utils/salesInvoiceBalances");
 
 const createError = (message, statusCode = 400) => {
   const error = new Error(message);
@@ -396,20 +400,7 @@ const createCustomerReceipt = async ({
       for (const allocation of request.allocations) {
         const invoice = invoiceMap.get(allocation.salesInvoiceId);
 
-        if (
-          !Number.isSafeInteger(invoice.totalAmountPaise) ||
-          !Number.isSafeInteger(invoice.paidAmountPaise) ||
-          !Number.isSafeInteger(invoice.outstandingAmountPaise) ||
-          invoice.paidAmountPaise < 0 ||
-          invoice.outstandingAmountPaise < 0 ||
-          invoice.totalAmountPaise !==
-            invoice.paidAmountPaise + invoice.outstandingAmountPaise
-        ) {
-          throw createError(
-            `Invoice ${invoice.invoiceNumber} has inconsistent payment balances`,
-            409,
-          );
-        }
+        assertSalesInvoiceBalances(invoice);
 
         if (new Date(request.receiptDate) < new Date(invoice.invoiceDate)) {
           throw createError(
@@ -476,11 +467,17 @@ const createCustomerReceipt = async ({
 
         const oldData = invoice.toObject();
 
-        invoice.paidAmountPaise += allocation.amountPaise;
-        invoice.outstandingAmountPaise -= allocation.amountPaise;
+        const nextPaid = invoice.paidAmountPaise + allocation.amountPaise;
+        const balances = deriveSalesInvoiceBalances({
+          totalAmountPaise: invoice.totalAmountPaise,
+          paidAmountPaise: nextPaid,
+          returnedAmountPaise: invoice.returnedAmountPaise ?? 0,
+        });
 
-        invoice.paymentStatus =
-          invoice.outstandingAmountPaise === 0 ? "PAID" : "PARTIALLY_PAID";
+        invoice.paidAmountPaise = nextPaid;
+        invoice.outstandingAmountPaise = balances.outstandingAmountPaise;
+        invoice.customerCreditAmountPaise = balances.customerCreditAmountPaise;
+        invoice.paymentStatus = balances.paymentStatus;
 
         invoice.updatedBy = userId;
 
@@ -786,7 +783,7 @@ const getUnpaidSalesInvoices = async ({
   const [data, total] = await Promise.all([
     SalesInvoice.find(filter)
       .select(
-        "invoiceNumber invoiceDate dueDate totalAmountPaise paidAmountPaise outstandingAmountPaise paymentStatus",
+        "invoiceNumber invoiceDate dueDate totalAmountPaise paidAmountPaise returnedAmountPaise customerCreditAmountPaise outstandingAmountPaise paymentStatus",
       )
       .sort({ dueDate: 1, createdAt: 1 })
       .skip((currentPage - 1) * pageLimit)

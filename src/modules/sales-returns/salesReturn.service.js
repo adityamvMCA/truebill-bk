@@ -15,11 +15,24 @@ const {
 const {
   createStockMovement,
 } = require("../stock-movements/stockMovement.service");
+const {
+  deriveSalesInvoiceBalances,
+  assertSalesInvoiceBalances,
+} = require("../../utils/salesInvoiceBalances");
 
 const OUTPUT_TAX_LEDGER_FIELDS = {
-  cgstAmountPaise: "OUTPUT_CGST",
-  sgstAmountPaise: "OUTPUT_SGST",
-  igstAmountPaise: "OUTPUT_IGST",
+  cgstAmountPaise: {
+    configField: "outputCgstLedgerId",
+    ledgerCode: "OUTPUT_CGST",
+  },
+  sgstAmountPaise: {
+    configField: "outputSgstLedgerId",
+    ledgerCode: "OUTPUT_SGST",
+  },
+  igstAmountPaise: {
+    configField: "outputIgstLedgerId",
+    ledgerCode: "OUTPUT_IGST",
+  },
 };
 
 const postSalesReturn = async ({ tenant, userId, ipAddress, returnNumber }) => {
@@ -54,13 +67,15 @@ const postSalesReturn = async ({ tenant, userId, ipAddress, returnNumber }) => {
         tenantId,
         isDeleted: false,
         status: "POSTED",
-      })
-        .session(session)
-        .lean();
+      }).session(session);
 
       if (!invoice) {
         throw createError("Source sales invoice is unavailable", 409);
       }
+
+      assertSalesInvoiceBalances(invoice);
+
+      const oldInvoiceData = invoice.toObject();
 
       await buildReturnItems({
         invoice,
@@ -114,7 +129,22 @@ const postSalesReturn = async ({ tenant, userId, ipAddress, returnNumber }) => {
           .lean();
 
         for (const field of taxFields) {
-          const ledgerId = taxConfiguration?.[OUTPUT_TAX_LEDGER_FIELDS[field]];
+          const { configField, ledgerCode } = OUTPUT_TAX_LEDGER_FIELDS[field];
+          let ledgerId = taxConfiguration?.[configField] || null;
+
+          if (!ledgerId && models.Ledger) {
+            const fallbackLedger = await models.Ledger.findOne({
+              tenantId,
+              code: ledgerCode,
+              type: "TAX",
+              nature: "LIABILITY",
+              isActive: true,
+            })
+              .session(session)
+              .select("_id")
+              .lean();
+            ledgerId = fallbackLedger?._id || null;
+          }
 
           if (!ledgerId) {
             throw createError(
@@ -188,6 +218,90 @@ const postSalesReturn = async ({ tenant, userId, ipAddress, returnNumber }) => {
           });
         }
       }
+
+      const updatedCustomerLedger = await models.Ledger.findOne({
+        _id: salesReturn.customerLedgerId,
+        tenantId,
+      })
+        .session(session)
+        .lean();
+
+      if (!updatedCustomerLedger) {
+        throw createError("Customer ledger was not found after posting", 409);
+      }
+
+      if (models.Customer && salesReturn.customerId) {
+        const customer = await models.Customer.findOne({
+          _id: salesReturn.customerId,
+          tenantId,
+          isDeleted: false,
+        }).session(session);
+
+        if (customer) {
+          customer.receivableBalance =
+            updatedCustomerLedger.currentBalanceType === "DEBIT"
+              ? updatedCustomerLedger.currentBalance
+              : 0;
+          await customer.save({ session });
+        }
+      }
+
+      const postedReturns = await models.SalesReturn.find({
+        tenantId,
+        sourceSalesInvoiceId: invoice._id,
+        status: "POSTED",
+        isDeleted: false,
+        returnNumber: { $ne: salesReturn.returnNumber },
+      })
+        .session(session)
+        .select("totalAmountPaise")
+        .lean();
+
+      const priorReturnedPaise = postedReturns.reduce(
+        (sum, row) => safeAmount(sum + Number(row.totalAmountPaise || 0)),
+        0,
+      );
+
+      if (priorReturnedPaise !== (invoice.returnedAmountPaise ?? 0)) {
+        throw createError(
+          "Invoice return balance does not match posted return history",
+          409,
+        );
+      }
+
+      const nextReturnedPaise = safeAmount(
+        priorReturnedPaise + salesReturn.totalAmountPaise,
+      );
+
+      const balances = deriveSalesInvoiceBalances({
+        totalAmountPaise: invoice.totalAmountPaise,
+        paidAmountPaise: invoice.paidAmountPaise,
+        returnedAmountPaise: nextReturnedPaise,
+      });
+
+      invoice.returnedAmountPaise = nextReturnedPaise;
+      invoice.outstandingAmountPaise = balances.outstandingAmountPaise;
+      invoice.customerCreditAmountPaise = balances.customerCreditAmountPaise;
+      invoice.paymentStatus = balances.paymentStatus;
+      invoice.updatedBy = userId;
+
+      await invoice.save({ session });
+
+      await models.AuditLog.create(
+        [
+          {
+            tenantId,
+            userId,
+            action: "UPDATE",
+            module: "SALES_INVOICE",
+            documentId: invoice._id,
+            oldData: oldInvoiceData,
+            newData: invoice.toObject(),
+            ipAddress,
+          },
+        ],
+        { session, ordered: true },
+      );
 
       salesReturn.status = "POSTED";
       salesReturn.journalId = journal._id;
@@ -784,13 +898,15 @@ const updateSalesReturn = async ({
         tenantId,
         isDeleted: false,
         status: "POSTED",
-      })
-        .session(session)
-        .lean();
+      }).session(session);
 
       if (!invoice) {
         throw createError("Source sales invoice is unavailable", 409);
       }
+
+      assertSalesInvoiceBalances(invoice);
+
+      const oldInvoiceData = invoice.toObject();
 
       const nextDate = payload.returnDate
         ? parseReturnDate(payload.returnDate)

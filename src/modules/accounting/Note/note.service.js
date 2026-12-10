@@ -159,8 +159,13 @@ const buildJournalLines = ({
 };
 
 const createNote = async ({ tenant, connection, userId, body, session }) => {
-  const { TaxConfiguration, AccountingNote: Note } =
-    getTenantAccountingModels(connection);
+  const {
+    TaxConfiguration,
+    AccountingNote: Note,
+    Ledger,
+    Customer,
+    Supplier,
+  } = getTenantAccountingModels(connection);
   if (!Note)
     throw createError("Tenant model AccountingNote is unavailable", 500);
 
@@ -277,6 +282,52 @@ const createNote = async ({ tenant, connection, userId, body, session }) => {
     session,
   });
 
+  const updatedPartyLedger = await Ledger.findOne({
+    _id: partyLedgerId,
+    tenantId,
+  })
+    .session(session)
+    .lean();
+
+  if (!updatedPartyLedger) {
+    throw createError("Party ledger was not found after posting", 409);
+  }
+
+  const resolvedPartyId = body.partyId
+    ? requireId(body.partyId, "partyId")
+    : updatedPartyLedger.referenceType === partyType &&
+        updatedPartyLedger.referenceId
+      ? updatedPartyLedger.referenceId
+      : null;
+
+  if (resolvedPartyId && partyType === "CUSTOMER" && Customer) {
+    await Customer.updateOne(
+      { _id: resolvedPartyId, tenantId, isDeleted: false },
+      {
+        $set: {
+          receivableBalance:
+            updatedPartyLedger.currentBalanceType === "DEBIT"
+              ? updatedPartyLedger.currentBalance
+              : 0,
+        },
+      },
+      { session },
+    );
+  } else if (resolvedPartyId && partyType === "SUPPLIER" && Supplier) {
+    await Supplier.updateOne(
+      { _id: resolvedPartyId, tenantId, isDeleted: false },
+      {
+        $set: {
+          payableBalance:
+            updatedPartyLedger.currentBalanceType === "CREDIT"
+              ? updatedPartyLedger.currentBalance
+              : 0,
+        },
+      },
+      { session },
+    );
+  }
+
   const [note] = await Note.create(
     [
       {
@@ -285,7 +336,7 @@ const createNote = async ({ tenant, connection, userId, body, session }) => {
         noteNumber,
         noteType,
         partyType,
-        partyId: body.partyId ? requireId(body.partyId, "partyId") : null,
+        partyId: resolvedPartyId,
         partyLedgerId,
         partyName,
         partyGstin,

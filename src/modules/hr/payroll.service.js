@@ -5,6 +5,7 @@ const Ledger = require("../accounting/ledgers/ledger.model");
 const LedgerGroup = require("../accounting/ledger-groups/ledgerGroup.model");
 const { getTenantAccountingModels } = require("../../tenancy/tenantAccountingModels");
 const { getReadyTenantConnection } = require("../../tenancy/tenantConnectionManager");
+const { postJournal } = require("../accounting/journals/journal.service");
 
 const MONTH_NAMES = [
   "",
@@ -236,9 +237,8 @@ const getSalarySlipById = async ({ tenant, id }) => {
   return slip;
 };
 
-const markSalaryPaid = async ({ tenant, userId, id, payload }) => {
+const markSalaryPaid = async ({ tenant, userId, id, payload = {} }) => {
   const tenantId = tenant._id || tenant.id;
-  const models = resolveModels(tenant);
 
   const slip = await SalarySlip.findOne({ _id: id, tenantId, isDeleted: false });
   if (!slip) {
@@ -247,23 +247,153 @@ const markSalaryPaid = async ({ tenant, userId, id, payload }) => {
     throw error;
   }
 
+  if (slip.status === "PAID") {
+    const error = new Error("Salary slip is already marked as PAID");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const paymentDate = payload.paymentDate ? new Date(payload.paymentDate) : new Date();
+  const paymentMode = payload.paymentMode || "BANK_TRANSFER";
+  const paymentReference = payload.paymentReference || "";
+  const netPaise = Math.round(Number(slip.netSalary || 0) * 100);
+
+  let journal = null;
+
+  // Post double-entry Journal (Dr Salaries & Wages / Cr Bank or Cash) on dedicated tenant DB
+  if (netPaise > 0 && tenant?.storageMode === "DEDICATED" && tenant?.provisioningStatus === "READY") {
+    const connection = getReadyTenantConnection(tenant);
+    const models = getTenantAccountingModels(connection);
+    const session = await connection.startSession();
+
+    try {
+      await session.withTransaction(async () => {
+        // Resolve Salary Expense ledger (create SALARIES under INDIRECT_EXPENSES if missing)
+        let salaryLedger = await models.Ledger.findOne({
+          tenantId,
+          code: { $in: ["SALARIES", "SALARY_EXPENSE", "SALARY_WAGES"] },
+          nature: "EXPENSE",
+          isActive: true,
+        }).session(session);
+
+        if (!salaryLedger) {
+          const group = await models.LedgerGroup.findOne({
+            tenantId,
+            code: { $in: ["INDIRECT_EXPENSES", "DIRECT_EXPENSES"] },
+            isActive: true,
+          })
+            .session(session)
+            .lean();
+
+          if (!group) {
+            const err = new Error("Expense ledger group missing for payroll posting");
+            err.statusCode = 409;
+            throw err;
+          }
+
+          const [createdSalaryLedger] = await models.Ledger.create(
+            [
+              {
+                tenantId,
+                ledgerGroupId: group._id,
+                code: "SALARIES",
+                name: "Salaries & Wages",
+                type: "ACCOUNT",
+                nature: "EXPENSE",
+                normalBalance: "DEBIT",
+                openingBalance: 0,
+                openingBalanceType: "DEBIT",
+                currentBalance: 0,
+                currentBalanceType: "DEBIT",
+                isActive: true,
+                createdBy: userId,
+                updatedBy: userId,
+              },
+            ],
+            { session, ordered: true },
+          );
+          salaryLedger = createdSalaryLedger;
+        }
+
+        // Resolve Bank or Cash asset ledger
+        const preferredType = paymentMode === "CASH" ? "CASH" : "BANK";
+        let paymentLedger = null;
+
+        if (payload.paymentLedgerId) {
+          paymentLedger = await models.Ledger.findOne({
+            _id: payload.paymentLedgerId,
+            tenantId,
+            type: { $in: ["CASH", "BANK"] },
+            nature: "ASSET",
+            isActive: true,
+          }).session(session);
+        } else {
+          paymentLedger =
+            (await models.Ledger.findOne({
+              tenantId,
+              type: preferredType,
+              nature: "ASSET",
+              isActive: true,
+            })
+              .sort({ code: 1 })
+              .session(session)) ||
+            (await models.Ledger.findOne({
+              tenantId,
+              type: { $in: ["CASH", "BANK"] },
+              nature: "ASSET",
+              isActive: true,
+            })
+              .sort({ code: 1 })
+              .session(session));
+        }
+
+        if (!paymentLedger) {
+          const err = new Error("No active Bank or Cash ledger found to post salary payment");
+          err.statusCode = 409;
+          throw err;
+        }
+
+        journal = await postJournal({
+          tenant,
+          connection,
+          userId,
+          postingDate: paymentDate,
+          sourceType: "PAYROLL",
+          sourceId: slip._id,
+          sourceNumber: slip.slipNumber,
+          narration: `Salary paid for ${slip.period} — ${slip.employeeName} (${slip.slipNumber})`,
+          lines: [
+            {
+              ledgerId: salaryLedger._id,
+              debitPaise: netPaise,
+              creditPaise: 0,
+              narration: `Payroll expense ${slip.slipNumber}`,
+            },
+            {
+              ledgerId: paymentLedger._id,
+              debitPaise: 0,
+              creditPaise: netPaise,
+              narration: `Salary payout ${paymentMode}`,
+            },
+          ],
+          session,
+        });
+      });
+    } finally {
+      await session.endSession();
+    }
+  }
+
   slip.status = "PAID";
-  slip.paymentDate = payload.paymentDate || new Date();
-  slip.paymentMode = payload.paymentMode || "BANK_TRANSFER";
-  slip.paymentReference = payload.paymentReference || "";
+  slip.paymentDate = paymentDate;
+  slip.paymentMode = paymentMode;
+  slip.paymentReference = paymentReference;
+  if (journal) {
+    slip.journalId = journal._id;
+    slip.journalNumber = journal.journalNumber;
+  }
   slip.updatedBy = userId;
   await slip.save();
-
-  // Optional: update employee ledger balance
-  try {
-    const L = models.Ledger || Ledger;
-    await L.updateOne(
-      { tenantId, referenceType: "EMPLOYEE", referenceId: slip.employeeId },
-      { $inc: { currentBalance: -slip.netSalary } }
-    );
-  } catch (err) {
-    console.warn("Could not update employee ledger balance:", err.message);
-  }
 
   return slip;
 };

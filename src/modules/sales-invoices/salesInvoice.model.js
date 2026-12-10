@@ -278,6 +278,14 @@ const salesInvoiceSchema = new mongoose.Schema(
 
     totalAmountPaise: integerPaise(),
     paidAmountPaise: integerPaise(),
+    returnedAmountPaise: {
+      ...integerPaise(),
+      default: 0,
+    },
+    customerCreditAmountPaise: {
+      ...integerPaise(),
+      default: 0,
+    },
     outstandingAmountPaise: integerPaise(),
 
     status: {
@@ -289,7 +297,7 @@ const salesInvoiceSchema = new mongoose.Schema(
 
     paymentStatus: {
       type: String,
-      enum: ["UNPAID", "PARTIALLY_PAID", "PAID"],
+      enum: ["UNPAID", "PARTIALLY_PAID", "PAID", "SETTLED"],
       default: "UNPAID",
       required: true,
     },

@@ -102,6 +102,18 @@ const payrollSchema = new mongoose.Schema(
       trim: true,
     },
 
+    journalId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "AccountingJournal",
+      default: null,
+    },
+
+    journalNumber: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     bankDetailsSnapshot: {
       bankName: { type: String, default: "" },
       accountNumber: { type: String, default: "" },

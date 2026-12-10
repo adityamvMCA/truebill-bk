@@ -346,6 +346,7 @@ const getBalanceSheet = async ({ tenant, connection, query }) => {
   let totalEquityPaise = 0;
   let totalIncomePaise = 0;
   let totalExpensePaise = 0;
+  let openingNetPaise = 0;
 
   const assets = [];
   const liabilities = [];
@@ -354,6 +355,7 @@ const getBalanceSheet = async ({ tenant, connection, query }) => {
   for (const ledger of ledgers) {
     const openingPaise = rupeesToPaise(ledger.openingBalance || 0, `Ledger ${ledger.code} opening balance`);
     const openingSigned = ledger.openingBalanceType === "CREDIT" ? -openingPaise : openingPaise;
+    openingNetPaise += openingSigned;
     const move = moveMap.get(String(ledger._id)) || { debitPaise: 0, creditPaise: 0 };
     const signedPaise = openingSigned + Number(move.debitPaise || 0) - Number(move.creditPaise || 0);
     if (!Number.isSafeInteger(signedPaise)) throw createError("Ledger balance exceeds the supported range", 409);
@@ -405,6 +407,38 @@ const getBalanceSheet = async ({ tenant, connection, query }) => {
     }
   }
 
+  // Journals always balance (postJournal enforces Dr = Cr), so any remaining
+  // difference comes from unbalanced ledger opening balances. Show it explicitly
+  // (matching Tally / Trial Balance) on the smaller side when not search-filtered.
+  const fullReport = !searchRx;
+  let openingDifferencePaise = 0;
+
+  if (fullReport && openingNetPaise !== 0) {
+    openingDifferencePaise = Math.abs(openingNetPaise);
+    const diffRow = {
+      _id: null,
+      code: "OPENING_DIFF",
+      name: "Difference in Opening Balances",
+      nature: openingNetPaise < 0 ? "ASSET" : "LIABILITY",
+      groupName: "",
+      groupCode: "",
+      amount: paiseToRupees(openingDifferencePaise),
+      amountPaise: openingDifferencePaise,
+      signedPaise: openingNetPaise < 0 ? openingDifferencePaise : -openingDifferencePaise,
+      isOpeningDifference: true,
+    };
+
+    if (openingNetPaise < 0) {
+      // Credits exceed debits -> balancing Asset row
+      totalAssetsPaise += openingDifferencePaise;
+      assets.push(diffRow);
+    } else {
+      // Debits exceed credits -> balancing Liability row
+      totalLiabilitiesPaise += openingDifferencePaise;
+      liabilities.push(diffRow);
+    }
+  }
+
   const netProfitPaise = totalIncomePaise - totalExpensePaise;
   const netProfit = paiseToRupees(netProfitPaise);
   const liabilitiesPlusEquityPaise = totalLiabilitiesPaise + totalEquityPaise + netProfitPaise;
@@ -430,6 +464,8 @@ const getBalanceSheet = async ({ tenant, connection, query }) => {
       isBalanced: totalAssetsPaise === liabilitiesPlusEquityPaise,
       differencePaise: Math.abs(totalAssetsPaise - liabilitiesPlusEquityPaise),
       difference: paiseToRupees(Math.abs(totalAssetsPaise - liabilitiesPlusEquityPaise)),
+      openingDifferencePaise,
+      openingDifference: paiseToRupees(openingDifferencePaise),
     },
     assets,
     liabilities,

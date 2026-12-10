@@ -646,6 +646,8 @@ const calculateInvoice = async ({
     ...totals,
 
     paidAmountPaise: 0,
+    returnedAmountPaise: 0,
+    customerCreditAmountPaise: 0,
     ewayBillRequired: isEwayBillRequired({ items }),
     outstandingAmountPaise: totals.totalAmountPaise,
 

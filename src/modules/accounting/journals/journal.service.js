@@ -123,6 +123,7 @@ const SOURCE_PREFIXES = {
   DEBIT_NOTE: "DN",
   TDS_DEDUCTION: "TD",
   TDS_PAYMENT: "TP",
+  PAYROLL: "PAY",
 };
 
 const postJournal = async ({

@@ -1726,11 +1726,54 @@ const approveExpense = async ({ tenant, userId, expenseNumber, ipAddress }) => {
           session,
         });
 
-        journalLines.push({
-          ledgerId: gstLedger._id,
-          debitPaise: expense.taxTotalPaise,
-          creditPaise: 0,
-        });
+        let taxPosted = false;
+
+        if (gstLedger.code === "INPUT_CGST" || gstLedger.code === "INPUT_SGST") {
+          const companionCode =
+            gstLedger.code === "INPUT_CGST" ? "INPUT_SGST" : "INPUT_CGST";
+          const companionLedger = await Ledger.findOne({
+            tenantId,
+            code: companionCode,
+            type: "TAX",
+            nature: "ASSET",
+            isActive: true,
+          })
+            .session(session)
+            .lean();
+
+          if (companionLedger) {
+            const cgstPaise = Math.floor(expense.taxTotalPaise / 2);
+            const sgstPaise = expense.taxTotalPaise - cgstPaise;
+            const cgstLedgerId =
+              gstLedger.code === "INPUT_CGST" ? gstLedger._id : companionLedger._id;
+            const sgstLedgerId =
+              gstLedger.code === "INPUT_SGST" ? gstLedger._id : companionLedger._id;
+
+            if (cgstPaise > 0) {
+              journalLines.push({
+                ledgerId: cgstLedgerId,
+                debitPaise: cgstPaise,
+                creditPaise: 0,
+              });
+            }
+            if (sgstPaise > 0) {
+              journalLines.push({
+                ledgerId: sgstLedgerId,
+                debitPaise: sgstPaise,
+                creditPaise: 0,
+              });
+            }
+            taxPosted = true;
+          }
+        }
+
+        if (!taxPosted) {
+          journalLines.push({
+            ledgerId: gstLedger._id,
+            debitPaise: expense.taxTotalPaise,
+            creditPaise: 0,
+          });
+        }
       }
 
       let supplier = null;

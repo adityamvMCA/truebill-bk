@@ -85,6 +85,18 @@ const notificationPreferenceSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    customerReceipt: {
+      type: Boolean,
+      default: true,
+    },
+    expense: {
+      type: Boolean,
+      default: true,
+    },
+    payroll: {
+      type: Boolean,
+      default: true,
+    },
     vibrationEnabled: {
       type: Boolean,
       default: true,

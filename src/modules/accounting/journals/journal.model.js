@@ -95,6 +95,7 @@ const journalSchema = new mongoose.Schema(
         "DEBIT_NOTE",
         "TDS_DEDUCTION",
         "TDS_PAYMENT",
+        "PAYROLL",
       ],
       required: true,
     },
