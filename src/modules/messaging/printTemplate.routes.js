@@ -14,6 +14,16 @@ const KINDS = [
   "purchaseReturn",
   "salesReturn",
   "goodsReceipt",
+  "salesOrder",
+  "salesQuotation",
+  "purchaseOrder",
+  "customerReceipt",
+  "supplierPayment",
+  "accountingNote",
+  "expense",
+  "purchaseRequisition",
+  "purchaseRfq",
+  "supplierQuotation",
 ]; // same keys as the frontend KINDS
 
 router.get("/", async (req, res, next) => {

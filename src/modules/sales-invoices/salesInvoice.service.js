@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 
 const {
@@ -13,6 +14,12 @@ const {
   rupeesToPaise,
   paiseToRupees,
 } = require("../accounting/journals/journal.service");
+
+const {
+  createCustomerInTransaction,
+} = require("../customers/customer.service");
+
+const customerReceiptService = require("../customer-receipts/customerReceipt.service");
 
 const stockMovementService = require("../stock-movements/stockMovement.service");
 
@@ -336,19 +343,198 @@ const getOutputTaxLedger = async ({ models, tenantId, code, session }) => {
    Never obtain it directly from request data.
    ========================================== */
 
+const normalizePhoneDigits = (value) => String(value ?? "").replace(/\D/g, "");
+
+const resolveQuickBillCustomer = async ({
+  connection,
+  models,
+  tenantId,
+  userId,
+  payload,
+  ipAddress,
+  session,
+}) => {
+  const cleanName = normalizeText(payload.customerName);
+  const cleanPhone = normalizeText(payload.customerPhone);
+  const digits = normalizePhoneDigits(cleanPhone);
+
+  if (payload.customerId) {
+    const customer = await getCustomer({
+      models,
+      tenantId,
+      customerId: payload.customerId,
+      session,
+    });
+
+    return {
+      customer,
+      displayCustomerName: cleanName || customer.customerName,
+      displayCustomerPhone: cleanPhone || customer.phone || null,
+      customerCreated: false,
+    };
+  }
+
+  if (cleanPhone) {
+    const phoneMatchers = [
+      { phone: cleanPhone },
+      { alternatePhone: cleanPhone },
+    ];
+
+    if (digits.length >= 10) {
+      const suffixRegex = new RegExp(`${digits.slice(-10)}$`);
+      phoneMatchers.push({ phone: suffixRegex }, { alternatePhone: suffixRegex });
+    }
+
+    const existing = await models.Customer.findOne({
+      tenantId,
+      isDeleted: false,
+      status: "Active",
+      $or: phoneMatchers,
+    }).session(session);
+
+    if (existing) {
+      const customer = await getCustomer({
+        models,
+        tenantId,
+        customerId: existing._id,
+        session,
+      });
+
+      return {
+        customer,
+        displayCustomerName: cleanName || customer.customerName,
+        displayCustomerPhone: cleanPhone || customer.phone || null,
+        customerCreated: false,
+      };
+    }
+
+    if (payload.saveAsCustomer !== false) {
+      const newCustomerName =
+        cleanName && cleanName.length >= 2
+          ? cleanName
+          : `Customer ${cleanPhone}`;
+
+      const created = await createCustomerInTransaction({
+        connection,
+        models,
+        tenantId,
+        userId,
+        payload: {
+          customerName: newCustomerName,
+          customerType: "Individual",
+          phone: cleanPhone,
+          paymentTerms: "Due on Receipt",
+          status: "Active",
+          notes: "Added via Quick Bill / Counter Billing",
+        },
+        ipAddress,
+        session,
+      });
+
+      return {
+        customer: created,
+        displayCustomerName: cleanName || created.customerName,
+        displayCustomerPhone: cleanPhone,
+        customerCreated: true,
+      };
+    }
+  }
+
+  // Fallback for one-time / anonymous walk-in bills: reuse single Walk-in Customer ledger
+  let walkIn = await models.Customer.findOne({
+    tenantId,
+    isDeleted: false,
+    status: "Active",
+    customerName: { $regex: /^walk-?in customer$/i },
+  }).session(session);
+
+  let createdWalkIn = false;
+
+  if (!walkIn) {
+    walkIn = await createCustomerInTransaction({
+      connection,
+      models,
+      tenantId,
+      userId,
+      payload: {
+        customerName: "Walk-in Customer",
+        customerType: "Individual",
+        phone: null,
+        paymentTerms: "Due on Receipt",
+        status: "Active",
+        notes: "Default walk-in counter customer",
+      },
+      ipAddress,
+      session,
+    });
+    createdWalkIn = true;
+  } else {
+    walkIn = await getCustomer({
+      models,
+      tenantId,
+      customerId: walkIn._id,
+      session,
+    });
+  }
+
+  return {
+    customer: walkIn,
+    displayCustomerName: cleanName || walkIn.customerName,
+    displayCustomerPhone: cleanPhone || walkIn.phone || null,
+    customerCreated: createdWalkIn,
+  };
+};
+
+const resolveQuickBillReceiptLedger = async ({
+  models,
+  tenantId,
+  paymentMode,
+  receiptLedgerId,
+}) => {
+  const expectedType = paymentMode === "CASH" ? "CASH" : "BANK";
+
+  if (receiptLedgerId) {
+    validateObjectId(receiptLedgerId, "receiptLedgerId");
+
+    return models.Ledger.findOne({
+      _id: receiptLedgerId,
+      tenantId,
+      type: expectedType,
+      nature: "ASSET",
+      isActive: true,
+    }).lean();
+  }
+
+  return models.Ledger.findOne({
+    tenantId,
+    type: expectedType,
+    nature: "ASSET",
+    isActive: true,
+  })
+    .sort({ isSystem: -1, code: 1, name: 1 })
+    .lean();
+};
+
 const calculateInvoice = async ({
   models,
   tenantId,
   payload,
   sourceOrder = null,
+  resolvedCustomer = null,
+  displayCustomerName = null,
+  displayCustomerPhone = null,
+  isQuickBill = false,
+  paymentMode = null,
   session,
 }) => {
-  const customer = await getCustomer({
-    models,
-    tenantId,
-    customerId: payload.customerId,
-    session,
-  });
+  const customer =
+    resolvedCustomer ||
+    (await getCustomer({
+      models,
+      tenantId,
+      customerId: payload.customerId,
+      session,
+    }));
 
   const invoiceDate = parseDate(payload.invoiceDate, "Invoice date");
 
@@ -622,11 +808,21 @@ const calculateInvoice = async ({
 
     customerCode: customer.customerCode,
 
-    customerName: customer.customerName,
+    customerName: displayCustomerName || customer.customerName,
 
     customerLedgerId: customer.ledgerId,
 
     customerGstNo: customer.gstNo || null,
+
+    customerPhone:
+      displayCustomerPhone ||
+      normalizeOptionalText(payload.customerPhone) ||
+      customer.phone ||
+      null,
+
+    isQuickBill: Boolean(isQuickBill),
+
+    paymentMode: paymentMode || payload.paymentMode || null,
 
     invoiceDate,
     dueDate,
@@ -1292,6 +1488,139 @@ const createSalesInvoice = async (args) => {
   return result;
 };
 
+const createQuickBill = async (args) => {
+  const payload = args.payload || {};
+
+  const invoiceDateRaw = payload.invoiceDate || new Date().toISOString().slice(0, 10);
+  const dueDateRaw = payload.dueDate || invoiceDateRaw;
+  const paymentMode = payload.paymentMode || "CASH";
+  const cleanPhone = normalizeText(payload.customerPhone);
+  const cleanName = normalizeText(payload.customerName);
+
+  const normalizedNotes =
+    normalizeOptionalText(payload.notes) ||
+    `Quick Bill (${paymentMode})${cleanName ? ` | ${cleanName}` : ""}${cleanPhone ? ` | ${cleanPhone}` : ""}`;
+
+  const result = await runTransaction(args, async (context) => {
+    const {
+      customer,
+      displayCustomerName,
+      displayCustomerPhone,
+      customerCreated,
+    } = await resolveQuickBillCustomer({
+      ...context,
+      payload,
+    });
+
+    const invoiceData = await calculateInvoice({
+      ...context,
+      resolvedCustomer: customer,
+      displayCustomerName,
+      displayCustomerPhone,
+      isQuickBill: true,
+      paymentMode,
+      payload: {
+        ...payload,
+        customerId: String(customer._id),
+        invoiceDate: invoiceDateRaw,
+        dueDate: dueDateRaw,
+        paymentTerms: payload.paymentTerms || "Due on Receipt",
+        taxMode: payload.taxMode || "INTRA_STATE",
+        updateStock: payload.updateStock ?? true,
+        notes: normalizedNotes,
+      },
+    });
+
+    const invoice = await persistCreatedInvoice(context, invoiceData);
+
+    await postInvoiceInTransaction({
+      ...context,
+      invoice,
+    });
+
+    return {
+      invoice: invoice.toObject(),
+      customer: customer.toObject(),
+      customerCreated,
+    };
+  });
+
+  await notifyInvoicePosted({
+    tenantId: args.tenant._id ?? args.tenant.id,
+    userId: args.userId,
+    invoice: result.invoice,
+  });
+
+  let finalInvoice = result.invoice;
+  let receipt = null;
+  let receiptWarning = null;
+
+  if (paymentMode !== "CREDIT" && result.invoice.totalAmountPaise > 0) {
+    const totalRupees = Number((result.invoice.totalAmountPaise / 100).toFixed(2));
+    const requestedPaid =
+      payload.paidAmount !== undefined && payload.paidAmount !== null
+        ? Number(payload.paidAmount)
+        : totalRupees;
+    const collectRupees = Math.min(totalRupees, Math.max(0, requestedPaid));
+
+    if (collectRupees > 0) {
+      try {
+        const { models, tenantId } = resolveContext(args);
+        const receiptLedger = await resolveQuickBillReceiptLedger({
+          models,
+          tenantId,
+          paymentMode,
+          receiptLedgerId: payload.receiptLedgerId,
+        });
+
+        if (!receiptLedger) {
+          receiptWarning = `Invoice posted, but no active ${paymentMode === "CASH" ? "Cash" : "Bank"} ledger was found to auto-record payment.`;
+        } else {
+          const receiptResult = await customerReceiptService.createCustomerReceipt({
+            tenant: args.tenant,
+            userId: args.userId,
+            ipAddress: args.ipAddress,
+            payload: {
+              requestId: payload.requestId || crypto.randomUUID(),
+              customerId: String(result.customer._id),
+              receiptLedgerId: String(receiptLedger._id),
+              receiptDate: result.invoice.invoiceDate,
+              receiptMethod: paymentMode,
+              referenceNumber: normalizeOptionalText(payload.referenceNumber),
+              amount: Number(collectRupees.toFixed(2)),
+              allocations: [
+                {
+                  salesInvoiceId: String(result.invoice._id),
+                  amount: Number(collectRupees.toFixed(2)),
+                },
+              ],
+              notes: normalizedNotes,
+            },
+          });
+
+          receipt = receiptResult?.receipt || null;
+
+          finalInvoice = await getSalesInvoiceByNumber({
+            tenant: args.tenant,
+            invoiceNumber: result.invoice.invoiceNumber,
+          });
+        }
+      } catch (err) {
+        console.error("Quick Bill receipt creation warning:", err);
+        receiptWarning = err?.message || "Invoice posted, but auto-receipt could not be recorded.";
+      }
+    }
+  }
+
+  return {
+    invoice: finalInvoice,
+    customer: result.customer,
+    customerCreated: result.customerCreated,
+    receipt,
+    receiptWarning,
+  };
+};
+
 /* ==========================================
    CREATE FROM SALES ORDER
    ========================================== */
@@ -1650,6 +1979,9 @@ const getSalesInvoices = async (args) => {
         customerCode: regex,
       },
       {
+        customerPhone: regex,
+      },
+      {
         sourceSalesOrderNumber: regex,
       },
     ];
@@ -1703,6 +2035,7 @@ const getSalesInvoiceByNumber = async (args) => {
 
 module.exports = {
   createSalesInvoice,
+  createQuickBill,
   createInvoiceFromSalesOrder,
   updateSalesInvoice,
   postSalesInvoice,

@@ -62,6 +62,11 @@ const editableFields = {
     }),
 
   notes: optionalText,
+
+  customerPhone: Joi.string()
+    .trim()
+    .pattern(/^[0-9+\-() ]{7,20}$/)
+    .allow("", null),
 };
 
 const createSalesInvoiceSchema = Joi.object({
@@ -70,6 +75,50 @@ const createSalesInvoiceSchema = Joi.object({
   action: Joi.string()
     .valid("SAVE_CREATED", "SAVE_AND_POST")
     .default("SAVE_CREATED"),
+}).unknown(false);
+
+const createQuickBillSchema = Joi.object({
+  customerId: objectId.allow("", null),
+
+  customerName: Joi.string().trim().max(200).allow("", null),
+
+  customerPhone: Joi.string()
+    .trim()
+    .pattern(/^[0-9+\-() ]{7,20}$/)
+    .allow("", null)
+    .messages({
+      "string.pattern.base": "Enter a valid customer mobile number",
+    }),
+
+  saveAsCustomer: Joi.boolean().default(true),
+
+  invoiceDate: Joi.date().iso(),
+
+  dueDate: Joi.date().iso(),
+
+  paymentTerms: Joi.string().trim().max(100).default("Due on Receipt"),
+
+  taxMode: Joi.string()
+    .valid("NONE", "INTRA_STATE", "INTER_STATE")
+    .default("INTRA_STATE"),
+
+  updateStock: Joi.boolean().strict().default(true),
+
+  paymentMode: Joi.string()
+    .valid("CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT")
+    .default("CASH"),
+
+  receiptLedgerId: objectId.allow("", null),
+
+  paidAmount: money,
+
+  referenceNumber: Joi.string().trim().max(100).allow("", null),
+
+  requestId: Joi.string().trim().uuid({ version: ["uuidv4"] }),
+
+  items: editableFields.items,
+
+  notes: optionalText,
 }).unknown(false);
 
 const updateSalesInvoiceSchema = Joi.object({
@@ -141,6 +190,7 @@ const validate =
 
 module.exports = {
   validateCreateSalesInvoice: validate(createSalesInvoiceSchema),
+  validateCreateQuickBill: validate(createQuickBillSchema),
   validateUpdateSalesInvoice: validate(updateSalesInvoiceSchema),
   validatePostSalesInvoice: validate(postSalesInvoiceSchema),
   validateSalesInvoiceParams: validate(invoiceParamsSchema, "params"),

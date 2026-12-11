@@ -22,6 +22,7 @@
  */
 
 const { createDocToken } = require('../../services/documents/documentToken');
+const { enrichCustomer } = require('../../services/documents/documentHelpers');
 
 const httpError = (message, statusCode) =>
   Object.assign(new Error(message), { statusCode, retryable: false });
@@ -55,12 +56,19 @@ module.exports = {
   /* ------------------------------------------------------------------ */
 
   async load({ models, tenantId, ref }) {
+    const cleanRef = String(ref || '').trim();
+    const mongoose = require('mongoose');
+    const orClauses = [{ orderNumber: cleanRef.toUpperCase() }];
+    if (mongoose.Types.ObjectId.isValid(cleanRef)) {
+      orClauses.push({ _id: cleanRef });
+    }
     const doc = await models.SalesOrder.findOne({
       tenantId,
-      orderNumber: String(ref).trim().toUpperCase(),
+      $or: orClauses,
       isDeleted: false,
     }).lean();
     if (!doc) throw httpError('Sales order not found', 404);
+    await enrichCustomer(models, tenantId, doc);
     return doc;
   },
 
@@ -109,7 +117,7 @@ module.exports = {
         ttlMinutes: 90 * 24 * 60,
       });
       const base = (process.env.FRONTEND_URL || 'https://truebill.trustiqtech.com').replace(/\/$/, '');
-      viewUrl = `${base}/track/${token}`;
+      viewUrl = `${base}/print/salesOrder/${encodeURIComponent(token)}`;
     } catch {
       /* non-fatal */
     }

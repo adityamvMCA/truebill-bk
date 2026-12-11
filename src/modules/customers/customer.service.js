@@ -178,10 +178,66 @@ const createCustomerLedger = async ({
 /* Create                                                              */
 /* ------------------------------------------------------------------ */
 
+const createCustomerInTransaction = async ({
+  connection,
+  models,
+  tenantId,
+  userId,
+  payload,
+  ipAddress,
+  session,
+}) => {
+  const { Customer, AuditLog } = models;
+
+  const customerCode = await getNextSequence(
+    "CU",
+    tenantId.toString(),
+    3,
+    { connection, session },
+  );
+
+  const customerRecords = await Customer.create(
+    [{ ...payload, customerCode, tenantId, receivableBalance: 0 }],
+    { session },
+  );
+
+  const customer = customerRecords[0];
+
+  const ledger = await createCustomerLedger({
+    models,
+    tenantId,
+    userId,
+    customer,
+    session,
+  });
+
+  customer.ledgerId = ledger._id;
+  customer.receivableBalance =
+    ledger.currentBalanceType === "DEBIT" ? ledger.currentBalance : 0;
+
+  await customer.save({ session });
+
+  await AuditLog.create(
+    [
+      {
+        tenantId,
+        userId,
+        action: "CREATE",
+        module: "CUSTOMER",
+        documentId: customer._id,
+        newData: customer.toObject(),
+        ipAddress,
+      },
+    ],
+    { session },
+  );
+
+  return customer;
+};
+
 const createCustomer = async ({ tenant, userId, payload, ipAddress }) => {
   const connection = getReadyTenantConnection(tenant);
   const models = getTenantAccountingModels(connection);
-  const { Customer, AuditLog } = models;
   const tenantId = tenant._id;
 
   const session = await connection.startSession();
@@ -190,50 +246,15 @@ const createCustomer = async ({ tenant, userId, payload, ipAddress }) => {
     let createdCustomer;
 
     await session.withTransaction(async () => {
-      const customerCode = await getNextSequence(
-        "CU",
-        tenantId.toString(),
-        3,
-        { connection, session },
-      );
-
-      const customerRecords = await Customer.create(
-        [{ ...payload, customerCode, tenantId, receivableBalance: 0 }],
-        { session },
-      );
-
-      const customer = customerRecords[0];
-
-      const ledger = await createCustomerLedger({
+      createdCustomer = await createCustomerInTransaction({
+        connection,
         models,
         tenantId,
         userId,
-        customer,
+        payload,
+        ipAddress,
         session,
       });
-
-      customer.ledgerId = ledger._id;
-      customer.receivableBalance =
-        ledger.currentBalanceType === "DEBIT" ? ledger.currentBalance : 0;
-
-      await customer.save({ session });
-
-      await AuditLog.create(
-        [
-          {
-            tenantId,
-            userId,
-            action: "CREATE",
-            module: "CUSTOMER",
-            documentId: customer._id,
-            newData: customer.toObject(),
-            ipAddress,
-          },
-        ],
-        { session },
-      );
-
-      createdCustomer = customer;
     });
 
     // Notification must never fail the request after the transaction commits
@@ -619,6 +640,7 @@ const bulkUpdateStatus = async ({ tenant, userId, payload, ipAddress }) => {
 };
 module.exports = {
   createCustomer,
+  createCustomerInTransaction,
   getCustomers,
   getCustomerStats,
   getCustomerById,

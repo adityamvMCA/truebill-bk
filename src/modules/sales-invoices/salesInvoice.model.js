@@ -209,6 +209,24 @@ const salesInvoiceSchema = new mongoose.Schema(
       uppercase: true,
     },
 
+    customerPhone: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 30,
+    },
+
+    isQuickBill: {
+      type: Boolean,
+      default: false,
+    },
+
+    paymentMode: {
+      type: String,
+      enum: ["CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT"],
+      default: null,
+    },
+
     invoiceDate: {
       type: Date,
       required: true,

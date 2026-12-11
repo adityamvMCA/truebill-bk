@@ -36,6 +36,24 @@ module.exports = {
       isDeleted: false,
     }).lean();
     if (!doc) throw httpError("Sales invoice not found", 404);
+
+    if (doc.customerId && models.Customer) {
+      const customer = await models.Customer.findOne({
+        _id: doc.customerId,
+        tenantId,
+      }).lean();
+      if (customer) {
+        const custAddr = [customer.address, customer.city, customer.state, customer.pincode]
+          .filter(Boolean)
+          .join(", ");
+        doc.customerPhone = doc.customerPhone || customer.phone || customer.mobile || customer.alternatePhone || null;
+        doc.customerEmail = doc.customerEmail || customer.email || null;
+        doc.customerGstNo = doc.customerGstNo || customer.gstNo || null;
+        doc.billingAddress = doc.billingAddress || customer.billingAddress || custAddr || null;
+        doc.shippingAddress = doc.shippingAddress || customer.shippingAddress || doc.billingAddress || null;
+      }
+    }
+
     return doc;
   },
 

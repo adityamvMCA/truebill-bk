@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const CentralUser = require("../../../models/User");
 
 const {
   getTenantAccountingModels,
@@ -204,7 +205,7 @@ const shapeEntry = (entry, users, { full = false } = {}) => {
     totalAmountPaise: source.totalAmountPaise ?? null,
     statusAfter: source.status || null,
     userId: entry.userId || null,
-    userName: users.get(String(entry.userId)) || null,
+    userName: users.get(String(entry.userId)) || entry.userName || null,
     ipAddress: entry.ipAddress || null,
     changedCount: changedFields.length,
     changedFields: changedFields.slice(0, 5),
@@ -218,34 +219,85 @@ const shapeEntry = (entry, users, { full = false } = {}) => {
   return row;
 };
 
-// Resolve user names when a User model is registered on the tenant models.
-// Otherwise the UI falls back to the short user id.
-const loadUsers = async (models, entries) => {
-  const map = new Map();
-  const User = models.User;
+const USER_SELECT_FIELDS = "name fullName firstName lastName username email";
 
-  const ids = [
-    ...new Set(entries.map((e) => e.userId).filter(Boolean).map(String)),
-  ];
+const formatUserName = (user) =>
+  user?.name ||
+  user?.fullName ||
+  [user?.firstName, user?.lastName].filter(Boolean).join(" ") ||
+  user?.username ||
+  user?.email ||
+  null;
 
-  if (!User || !ids.length) return map;
+const collectUsersFromModel = async (UserModel, ids, map) => {
+  if (!UserModel || !ids.length) return;
 
-  const users = await User.find({ _id: { $in: ids } })
-    .select("name fullName firstName lastName email")
+  const users = await UserModel.find({ _id: { $in: ids } })
+    .select(USER_SELECT_FIELDS)
     .lean();
 
   for (const user of users) {
-    map.set(
-      String(user._id),
-      user.name ||
-        user.fullName ||
-        [user.firstName, user.lastName].filter(Boolean).join(" ") ||
-        user.email ||
-        null,
-    );
+    const displayName = formatUserName(user);
+    if (displayName) {
+      map.set(String(user._id), displayName);
+    }
+  }
+};
+
+// Resolve user names from tenant User model (if registered) and fall back
+// to the central User collection where authenticated users are stored.
+const loadUsers = async (models, entries) => {
+  const map = new Map();
+
+  const ids = [
+    ...new Set(
+      entries
+        .map((e) => e?.userId)
+        .filter((id) => id && mongoose.isObjectIdOrHexString(id))
+        .map(String),
+    ),
+  ];
+
+  if (!ids.length) return map;
+
+  await collectUsersFromModel(models?.User, ids, map);
+
+  const unresolvedIds = ids.filter((id) => !map.has(id));
+  if (
+    unresolvedIds.length &&
+    CentralUser &&
+    CentralUser.db?.readyState === 1
+  ) {
+    await collectUsersFromModel(CentralUser, unresolvedIds, map);
   }
 
   return map;
+};
+
+const findMatchingUserIds = async (models, searchText) => {
+  const clean = normalizeText(searchText);
+  if (!clean) return [];
+
+  const regex = { $regex: escapeRegex(clean), $options: "i" };
+  const query = {
+    $or: [
+      { name: regex },
+      { fullName: regex },
+      { username: regex },
+      { email: regex },
+    ],
+  };
+
+  const ids = [];
+  if (models?.User) {
+    const docs = await models.User.find(query).select("_id").lean();
+    for (const doc of docs) ids.push(doc._id);
+  }
+  if (CentralUser && CentralUser.db?.readyState === 1) {
+    const docs = await CentralUser.find(query).select("_id").lean();
+    for (const doc of docs) ids.push(doc._id);
+  }
+  return ids;
 };
 
 /* ------------------------------------------------------------------ */
@@ -326,6 +378,14 @@ const getAuditTrail = async (args) => {
 
   const filter = buildFilter(tenantId, args);
   const countFilter = buildFilter(tenantId, args, { ignoreAction: true });
+
+  if (args.search) {
+    const matchedUserIds = await findMatchingUserIds(models, args.search);
+    if (matchedUserIds.length) {
+      filter.$or?.push({ userId: { $in: matchedUserIds } });
+      countFilter.$or?.push({ userId: { $in: matchedUserIds } });
+    }
+  }
 
   const exportAll = String(args.all) === "true";
   const page = Math.max(Math.floor(Number(args.page) || 1), 1);
@@ -474,5 +534,5 @@ module.exports = {
   getAuditTrail,
   getAuditEntry,
   getAuditDocuments,
-  _internals: { diff },
+  _internals: { diff, loadUsers, shapeEntry },
 };

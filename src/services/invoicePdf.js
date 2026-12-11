@@ -1,7 +1,12 @@
 // src/services/invoicePdf.js
 const PDFDocument = require("pdfkit");
 
-const COMPANY = () => process.env.COMPANY_NAME || "TrustIQ";
+const { companyFrom } = require("./documents/company");
+
+const COMPANY = (tenant) => {
+  const c = companyFrom(tenant);
+  return c.name || process.env.COMPANY_NAME || "TrustIQ";
+};
 
 /* ---------------- formatting ---------------- */
 
@@ -95,69 +100,174 @@ const ensureSpace = (doc, y, needed) => {
 
 /* ---------------- invoice PDF ---------------- */
 
-const buildInvoicePdf = (invoice) =>
+const DOC_TITLES = {
+  invoice: "TAX INVOICE",
+  eway: "E-WAY BILL",
+  delivery: "DELIVERY NOTE",
+  purchaseBill: "PURCHASE BILL",
+  purchaseReturn: "DEBIT NOTE / PURCHASE RETURN",
+  salesReturn: "CREDIT NOTE / SALES RETURN",
+  goodsReceipt: "GOODS RECEIPT NOTE",
+  salesOrder: "SALES ORDER",
+  salesQuotation: "SALES QUOTATION",
+  purchaseOrder: "PURCHASE ORDER",
+  customerReceipt: "PAYMENT RECEIPT",
+  supplierPayment: "PAYMENT VOUCHER",
+  accountingNote: "CREDIT / DEBIT NOTE",
+  expense: "EXPENSE VOUCHER",
+  purchaseRequisition: "PURCHASE REQUISITION",
+  purchaseRfq: "REQUEST FOR QUOTATION",
+  supplierQuotation: "SUPPLIER QUOTATION",
+};
+
+const buildInvoicePdf = (invoice, tenant = null) =>
   toBuffer((doc) => {
-    const items = Array.isArray(invoice.items) ? invoice.items : [];
+    const items = Array.isArray(invoice.items)
+      ? invoice.items
+      : Array.isArray(invoice.lines)
+        ? invoice.lines
+        : Array.isArray(invoice.allocations)
+          ? invoice.allocations
+          : [];
+    const co = companyFrom(tenant);
+    const resolvedType =
+      invoice.resolvedDocType || (invoice.isPurchaseBill ? "purchaseBill" : "invoice");
+    const title =
+      invoice.noteType === "CREDIT_NOTE"
+        ? "CREDIT NOTE"
+        : invoice.noteType === "DEBIT_NOTE"
+          ? "DEBIT NOTE"
+          : DOC_TITLES[resolvedType] || "DOCUMENT";
+
+    const docNumber =
+      invoice.resolvedRef ||
+      invoice.invoiceNumber ||
+      invoice.billNumber ||
+      invoice.deliveryNoteNumber ||
+      invoice.orderNumber ||
+      invoice.quotationNumber ||
+      invoice.returnNumber ||
+      invoice.receiptNumber ||
+      invoice.paymentNumber ||
+      invoice.noteNumber ||
+      invoice.expenseNumber ||
+      invoice.rfqNumber ||
+      invoice.requisitionNumber ||
+      "N/A";
+    const docDate =
+      invoice.invoiceDate ||
+      invoice.billDate ||
+      invoice.deliveryDate ||
+      invoice.orderDate ||
+      invoice.quotationDate ||
+      invoice.returnDate ||
+      invoice.receiptDate ||
+      invoice.paymentDate ||
+      invoice.noteDate ||
+      invoice.expenseDate ||
+      invoice.rfqDate ||
+      invoice.requisitionDate ||
+      invoice.createdAt;
+    const dueOrValid =
+      invoice.dueDate || invoice.expectedDeliveryDate || invoice.validUntil || invoice.quotationDueDate;
+    const partyLabel = ["purchaseBill", "purchaseOrder", "purchaseReturn", "goodsReceipt", "supplierPayment", "supplierQuotation"].includes(resolvedType)
+      ? "SUPPLIER"
+      : resolvedType === "expense"
+        ? "PAYEE / SUPPLIER"
+        : resolvedType === "purchaseRequisition" || resolvedType === "purchaseRfq"
+          ? "DEPARTMENT / DETAILS"
+          : "PARTY / BILL TO";
+    const partyName =
+      invoice.customerName ||
+      invoice.supplierName ||
+      invoice.partyName ||
+      invoice.payeeName ||
+      invoice.department ||
+      "Party";
+    const partyCode = invoice.customerCode || invoice.supplierCode || "";
+    const partyGstin = invoice.customerGstNo || invoice.supplierGstNo || invoice.partyGstin || "";
+    const partyAddress =
+      invoice.shippingAddress ||
+      invoice.billingAddress ||
+      invoice.supplierAddress ||
+      invoice.deliveryAddress ||
+      invoice.partyAddress ||
+      "";
 
     /* ----- header ----- */
     doc
       .font("Helvetica-Bold")
       .fontSize(20)
       .fillColor("#0f172a")
-      .text(COMPANY(), MARGIN, MARGIN);
+      .text(COMPANY(tenant), MARGIN, MARGIN, { width: 320 });
 
     doc
       .font("Helvetica-Bold")
       .fontSize(16)
-      .text("TAX INVOICE", MARGIN, MARGIN, {
+      .text(title, MARGIN, MARGIN, {
         width: RIGHT - MARGIN,
         align: "right",
       });
 
+    const coSub = [
+      co.address ? String(co.address).replace(/\n/g, ", ") : "",
+      [co.phone ? `Ph: ${co.phone}` : "", co.email || ""].filter(Boolean).join(" | "),
+      co.gstin ? `GSTIN: ${co.gstin}` : "",
+    ].filter(Boolean);
+
+    let lineY = 72;
+    if (coSub.length) {
+      doc.font("Helvetica").fontSize(8.5).fillColor("#475569");
+      doc.text(coSub.join("\n"), MARGIN, 64, { width: 320 });
+      lineY = Math.max(76, doc.y + 8);
+    }
+
     doc
-      .moveTo(MARGIN, 72)
-      .lineTo(RIGHT, 72)
+      .moveTo(MARGIN, lineY)
+      .lineTo(RIGHT, lineY)
       .strokeColor("#cbd5e1")
       .lineWidth(1)
       .stroke();
 
     /* ----- invoice meta + bill to ----- */
-    let y = 84;
+    let y = lineY + 12;
 
     doc.font("Helvetica-Bold").fontSize(9).fillColor("#64748b");
-    doc.text("BILL TO", MARGIN, y);
-    doc.text("INVOICE DETAILS", 340, y);
+    doc.text(partyLabel, MARGIN, y);
+    doc.text("DOCUMENT DETAILS", 340, y);
 
     y += 14;
 
     doc.font("Helvetica-Bold").fontSize(11).fillColor("#0f172a");
-    doc.text(invoice.customerName || "Customer", MARGIN, y, { width: 270 });
+    doc.text(partyName, MARGIN, y, { width: 270 });
 
     doc.font("Helvetica").fontSize(9).fillColor("#334155");
 
     let leftY = doc.y + 2;
-    doc.text(`Customer Code: ${invoice.customerCode || "N/A"}`, MARGIN, leftY, {
-      width: 270,
-    });
-    leftY = doc.y;
-
-    if (invoice.customerGstNo) {
-      doc.text(`GSTIN: ${invoice.customerGstNo}`, MARGIN, leftY, {
-        width: 270,
-      });
+    if (partyCode) {
+      doc.text(`Code: ${partyCode}`, MARGIN, leftY, { width: 270 });
       leftY = doc.y;
     }
 
-    if (invoice.billingAddress) {
-      doc.text(invoice.billingAddress, MARGIN, leftY, { width: 270 });
+    if (partyGstin) {
+      doc.text(`GSTIN: ${partyGstin}`, MARGIN, leftY, { width: 270 });
+      leftY = doc.y;
+    }
+
+    if (partyAddress) {
+      doc.text(String(partyAddress), MARGIN, leftY, { width: 270 });
       leftY = doc.y;
     }
 
     const meta = [
-      ["Invoice No", invoice.invoiceNumber],
-      ["Invoice Date", fmtDate(invoice.invoiceDate)],
-      ["Due Date", fmtDate(invoice.dueDate)],
-      ["Payment Terms", invoice.paymentTerms || "N/A"],
+      ["Document No", docNumber],
+      ["Date", fmtDate(docDate)],
+      ...(dueOrValid ? [["Due / Expected", fmtDate(dueOrValid)]] : []),
+      ...(invoice.paymentTerms ? [["Payment Terms", invoice.paymentTerms]] : []),
+      ...(invoice.receiptMethod || invoice.paymentMethod
+        ? [["Method", invoice.receiptMethod || invoice.paymentMethod]]
+        : []),
+      ...(invoice.referenceNumber ? [["Ref No", invoice.referenceNumber]] : []),
       ["Status", invoice.status || "N/A"],
     ];
 
@@ -181,9 +291,27 @@ const buildInvoicePdf = (invoice) =>
     doc.fontSize(8.5);
 
     items.forEach((item, index) => {
-      const name = item.productName || "Item";
-      const spec = item.specification ? `\n${item.specification}` : "";
-      const itemText = `${name}${spec}`;
+      const name =
+        item.productName ||
+        item.name ||
+        item.description ||
+        item.ledgerName ||
+        (item.invoiceNumber ? `Against Invoice ${item.invoiceNumber}` : "") ||
+        (item.billNumber ? `Against Bill ${item.billNumber}` : "") ||
+        "Item";
+      const spec = item.specification || (item.description && item.name ? item.description : "");
+      const itemText = spec ? `${name}\n${spec}` : name;
+      const qtyVal = item.quantity ?? item.qty ?? item.receivedQty ?? 1;
+      const rateVal =
+        item.unitRatePaise ??
+        item.estimatedUnitRatePaise ??
+        item.taxablePaise ??
+        item.amountPaise ??
+        0;
+      const lineTotal =
+        item.totalAmountPaise ?? item.lineTotalPaise ?? item.totalPaise ?? item.amountPaise ?? 0;
+      const gstVal = item.gstRate ?? item.taxPercent ?? 0;
+      const hsnVal = item.hsnSacCode || item.hsnSac || item.hsn || "-";
 
       doc.font("Helvetica");
       const rowHeight = Math.max(
@@ -203,24 +331,24 @@ const buildInvoicePdf = (invoice) =>
         align: COLS.no.align,
       });
       doc.text(itemText, COLS.item.x, y, { width: COLS.item.w });
-      doc.text(item.hsnSacCode || "-", COLS.hsn.x, y, { width: COLS.hsn.w });
-      doc.text(`${num(item.quantity)} ${item.unit || ""}`.trim(), COLS.qty.x, y, {
+      doc.text(hsnVal, COLS.hsn.x, y, { width: COLS.hsn.w });
+      doc.text(`${num(qtyVal)} ${item.unit || ""}`.trim(), COLS.qty.x, y, {
         width: COLS.qty.w,
         align: "right",
       });
-      doc.text(inr(item.unitRatePaise).replace("Rs. ", ""), COLS.rate.x, y, {
+      doc.text(inr(rateVal).replace("Rs. ", ""), COLS.rate.x, y, {
         width: COLS.rate.w,
         align: "right",
       });
-      doc.text(num(item.discountPercent), COLS.disc.x, y, {
+      doc.text(num(item.discountPercent || 0), COLS.disc.x, y, {
         width: COLS.disc.w,
         align: "right",
       });
-      doc.text(num(item.gstRate), COLS.gst.x, y, {
+      doc.text(num(gstVal), COLS.gst.x, y, {
         width: COLS.gst.w,
         align: "right",
       });
-      doc.text(inr(item.totalAmountPaise).replace("Rs. ", ""), COLS.amount.x, y, {
+      doc.text(inr(lineTotal).replace("Rs. ", ""), COLS.amount.x, y, {
         width: COLS.amount.w,
         align: "right",
       });
@@ -238,20 +366,22 @@ const buildInvoicePdf = (invoice) =>
     /* ----- totals ----- */
     y = ensureSpace(doc, y + 10, 140);
 
-    const totals = [
-      ["Gross Amount", invoice.grossAmountPaise],
-      ["Discount", invoice.discountAmountPaise],
-      ["Taxable Amount", invoice.taxableAmountPaise],
-    ];
+    const taxableVal = invoice.taxableAmountPaise ?? invoice.totalTaxablePaise ?? invoice.taxableTotalPaise ?? 0;
+    const cgstVal = invoice.cgstAmountPaise ?? invoice.totalCgstPaise ?? 0;
+    const sgstVal = invoice.sgstAmountPaise ?? invoice.totalSgstPaise ?? 0;
+    const igstVal = invoice.igstAmountPaise ?? invoice.totalIgstPaise ?? 0;
+    const grandTotalVal =
+      invoice.totalAmountPaise ?? invoice.amountPaise ?? invoice.taxableAmountPaise ?? 0;
 
-    if (Number(invoice.cgstAmountPaise) > 0) {
-      totals.push(["CGST", invoice.cgstAmountPaise]);
-    }
-    if (Number(invoice.sgstAmountPaise) > 0) {
-      totals.push(["SGST", invoice.sgstAmountPaise]);
-    }
-    if (Number(invoice.igstAmountPaise) > 0) {
-      totals.push(["IGST", invoice.igstAmountPaise]);
+    const totals = [];
+    if (Number(invoice.grossAmountPaise) > 0) totals.push(["Gross Amount", invoice.grossAmountPaise]);
+    if (Number(invoice.discountAmountPaise) > 0) totals.push(["Discount", invoice.discountAmountPaise]);
+    if (Number(taxableVal) > 0) totals.push(["Taxable Amount", taxableVal]);
+    if (Number(cgstVal) > 0) totals.push(["CGST", cgstVal]);
+    if (Number(sgstVal) > 0) totals.push(["SGST", sgstVal]);
+    if (Number(igstVal) > 0) totals.push(["IGST", igstVal]);
+    if (Number(invoice.taxTotalPaise) > 0 && !cgstVal && !sgstVal && !igstVal) {
+      totals.push(["Tax / GST", invoice.taxTotalPaise]);
     }
 
     doc.fontSize(9);
@@ -266,14 +396,18 @@ const buildInvoicePdf = (invoice) =>
 
     doc.rect(340, y + 2, RIGHT - 340, 22).fill("#0f172a");
     doc.font("Helvetica-Bold").fontSize(10).fillColor("#ffffff");
-    doc.text("Invoice Total", 348, y + 8, { width: 100 });
-    doc.text(inr(invoice.totalAmountPaise), 440, y + 8, {
+    doc.text("Total", 348, y + 8, { width: 100 });
+    doc.text(inr(grandTotalVal), 440, y + 8, {
       width: RIGHT - 448,
       align: "right",
     });
     y += 32;
 
-    if (invoice.status === "POSTED") {
+    if (
+      ["invoice", "purchaseBill"].includes(resolvedType) &&
+      invoice.status === "POSTED" &&
+      invoice.paidAmountPaise !== undefined
+    ) {
       doc.font("Helvetica").fontSize(9).fillColor("#475569");
       doc.text("Paid", 340, y, { width: 130 });
       doc.fillColor("#0f172a");

@@ -56,6 +56,38 @@ const createSalesInvoice = async (req, res, next) => {
     next(error);
   }
 };
+const createQuickBill = async (req, res, next) => {
+  try {
+    const result = await salesInvoiceService.createQuickBill({
+      ...getRequestContext(req),
+      payload: req.body,
+    });
+
+    if (result?.invoice?.invoiceNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "invoice",
+        ref: result.invoice.invoiceNumber,
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: result.receipt
+        ? "Quick bill created, posted, and payment recorded"
+        : "Quick bill sales invoice created and posted",
+      invoice: result.invoice,
+      customer: result.customer,
+      customerCreated: result.customerCreated,
+      receipt: result.receipt || null,
+      receiptWarning: result.receiptWarning || null,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const getSalesInvoices = async (req, res, next) => {
   try {
     const result = await salesInvoiceService.getSalesInvoices({
@@ -142,6 +174,7 @@ const deleteSalesInvoice = async (req, res, next) => {
 
 module.exports = {
   createSalesInvoice,
+  createQuickBill,
   getSalesInvoices,
   getSalesInvoiceByNumber,
   updateSalesInvoice,

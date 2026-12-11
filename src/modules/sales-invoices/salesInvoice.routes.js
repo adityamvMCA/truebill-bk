@@ -11,6 +11,7 @@ const {
 const ewayBillRoutes = require("./ewayBill/ewayBill.routes");
 const {
   createSalesInvoice,
+  createQuickBill,
   getSalesInvoices,
   getSalesInvoiceByNumber,
   updateSalesInvoice,
@@ -25,6 +26,7 @@ const {
 
 const {
   validateCreateSalesInvoice,
+  validateCreateQuickBill,
   validateUpdateSalesInvoice,
   validatePostSalesInvoice,
   validateSalesInvoiceParams,
@@ -66,6 +68,14 @@ router.post(
   validateCreateSalesInvoice,
   requirePostPermissionForCreate,
   createSalesInvoice,
+);
+
+router.post(
+  "/quick-bill",
+  requirePermission("salesInvoice.create"),
+  checkPostPermission,
+  validateCreateQuickBill,
+  createQuickBill,
 );
 
 router.get(

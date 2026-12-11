@@ -18,18 +18,27 @@ exports.data = async (req, res) => {
 
     const models = getTenantAccountingModels(getReadyTenantConnection(tenant));
 
-    const [document, settings] = await Promise.all([
+    const [document, settings, taxConfig] = await Promise.all([
       def.load({ models, tenantId: tenant._id, ref: parsed.ref }),
       MessagingSettings.findOne({ tenantId: tenant._id }).lean(),
+      models.TaxConfiguration
+        ? models.TaxConfiguration.findOne({ tenantId: tenant._id }).lean()
+        : Promise.resolve(null),
     ]);
+
+    const printTemplates = settings?.printTemplates;
+    const templateId =
+      printTemplates instanceof Map
+        ? printTemplates.get(def.printKind)
+        : printTemplates?.[def.printKind];
 
     res.set("Cache-Control", "no-store");
     res.set("X-Robots-Tag", "noindex");
     res.json({
       printKind: def.printKind,
       document,
-      templateId: settings?.printTemplates?.[def.printKind] || undefined,
-      company: companyFrom(tenant),
+      templateId: templateId || undefined,
+      company: companyFrom(tenant, taxConfig),
     });
   } catch (error) {
     res.sendStatus(error.statusCode === 404 ? 404 : 500);

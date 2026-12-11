@@ -10,6 +10,9 @@ const wa = require("../services/whatsapp");
 const { sendMail } = require("../services/mailer");
 
 const { buildInvoicePdf, buildSamplePdf } = require("../services/invoicePdf");
+const { renderDocumentPdf } = require("../services/documents/pdfRenderer.service");
+const { registry } = require("../services/documents/registry");
+const { enrichParty } = require("../services/documents/documentHelpers");
 
 const T = require("../services/templateRender");
 
@@ -84,30 +87,95 @@ const getTenantId = (req) => {
 /**
  * Get the SalesInvoice model bound to the tenant's own connection.
  */
-const getSalesInvoiceModel = (req) => {
+const getTenantModels = (req) => {
   if (!req.tenant) {
     throw fail(
       400,
       "Tenant context is missing. Ensure resolveTenant runs on /api/share.",
     );
   }
-
   const connection = getReadyTenantConnection(req.tenant);
   const models = getTenantAccountingModels(connection);
-
   if (!models?.SalesInvoice || models.SalesInvoice.db !== connection) {
-    throw fail(500, "Sales invoice model is unavailable for this tenant");
+    throw fail(500, "Tenant models are unavailable");
   }
-
-  return models.SalesInvoice;
+  return models;
 };
 
+const DOC_TYPE_ALIASES = {
+  SALES_INVOICE: "invoice",
+  INVOICE: "invoice",
+  EWAY: "eway",
+  EWAY_BILL: "eway",
+  DELIVERY_NOTE: "delivery",
+  DELIVERY: "delivery",
+  SALES_ORDER: "salesOrder",
+  SALES_QUOTATION: "salesQuotation",
+  SALES_RETURN: "salesReturn",
+  PURCHASE_BILL: "purchaseBill",
+  PURCHASE_ORDER: "purchaseOrder",
+  PURCHASE_RETURN: "purchaseReturn",
+  GOODS_RECEIPT: "goodsReceipt",
+  GRN: "goodsReceipt",
+  PURCHASE_REQUISITION: "purchaseRequisition",
+  PURCHASE_RFQ: "purchaseRfq",
+  SUPPLIER_QUOTATION: "supplierQuotation",
+  CUSTOMER_RECEIPT: "customerReceipt",
+  SUPPLIER_PAYMENT: "supplierPayment",
+  ACCOUNTING_NOTE: "accountingNote",
+  NOTE: "accountingNote",
+  CREDIT_NOTE: "accountingNote",
+  DEBIT_NOTE: "accountingNote",
+  EXPENSE: "expense",
+};
+
+const DOC_LABELS = {
+  invoice: "Invoice",
+  eway: "E-Way Bill",
+  delivery: "Delivery Note",
+  purchaseBill: "Purchase Bill",
+  purchaseReturn: "Debit Note",
+  salesReturn: "Credit Note",
+  goodsReceipt: "Goods Receipt Note",
+  salesOrder: "Sales Order",
+  salesQuotation: "Sales Quotation",
+  purchaseOrder: "Purchase Order",
+  customerReceipt: "Customer Receipt",
+  supplierPayment: "Supplier Payment",
+  accountingNote: "Credit / Debit Note",
+  expense: "Expense Voucher",
+  purchaseRequisition: "Purchase Requisition",
+  purchaseRfq: "Purchase RFQ",
+  supplierQuotation: "Supplier Quotation",
+};
+
+const normalizeRequestedDocType = (rawType, numberHint = "") => {
+  if (rawType) {
+    const clean = String(rawType).trim();
+    if (registry[clean]) return clean;
+    const mapped = DOC_TYPE_ALIASES[clean.toUpperCase()];
+    if (mapped && registry[mapped]) return mapped;
+  }
+  const upper = String(numberHint || "").trim().toUpperCase();
+  if (upper.startsWith("DN")) return "delivery";
+  if (upper.startsWith("SO")) return "salesOrder";
+  if (upper.startsWith("SQ")) return "salesQuotation";
+  if (upper.startsWith("SR")) return "salesReturn";
+  if (upper.startsWith("PO")) return "purchaseOrder";
+  if (upper.startsWith("PRQ") || upper.startsWith("REQ")) return "purchaseRequisition";
+  if (upper.startsWith("RFQ")) return "purchaseRfq";
+  if (upper.startsWith("GRN")) return "goodsReceipt";
+  if (upper.startsWith("CR")) return "customerReceipt";
+  if (upper.startsWith("SP")) return "supplierPayment";
+  if (upper.startsWith("EXP")) return "expense";
+  return null;
+};
+
+const getSalesInvoiceModel = (req) => getTenantModels(req).SalesInvoice;
+
 const getPurchaseBillModel = (req) => {
-  if (!req.tenant) return null;
   try {
-    const connection = getReadyTenantConnection(req.tenant);
-    const models = getTenantAccountingModels(connection);
-    return models?.PurchaseBill || null;
+    return getTenantModels(req)?.PurchaseBill || null;
   } catch {
     return null;
   }
@@ -175,101 +243,163 @@ const normalizeInvoiceNumber = (value) =>
  * 2. If that misses and an invoiceNumber was sent, fall back to
  *    invoiceNumber, so a stale id does not block sending.
  */
+const PROBE_MODELS = [
+  { docType: "invoice", modelKey: "SalesInvoice", numberField: "invoiceNumber", partyKind: "customer" },
+  { docType: "purchaseBill", modelKey: "PurchaseBill", numberField: "billNumber", extraFields: ["supplierInvoiceNumber"], partyKind: "supplier" },
+  { docType: "salesOrder", modelKey: "SalesOrder", numberField: "orderNumber", partyKind: "customer" },
+  { docType: "delivery", modelKey: "DeliveryNote", numberField: "deliveryNoteNumber", partyKind: "customer" },
+  { docType: "salesQuotation", modelKey: "SalesQuotation", numberField: "quotationNumber", partyKind: "customer", sort: { revision: -1 } },
+  { docType: "salesReturn", modelKey: "SalesReturn", numberField: "returnNumber", partyKind: "customer" },
+  { docType: "purchaseOrder", modelKey: "PurchaseOrder", numberField: "orderNumber", partyKind: "supplier" },
+  { docType: "purchaseReturn", modelKey: "PurchaseReturn", numberField: "returnNumber", partyKind: "supplier" },
+  { docType: "goodsReceipt", modelKey: "GoodsReceipt", numberField: "receiptNumber", partyKind: "supplier" },
+  { docType: "customerReceipt", modelKey: "CustomerReceipt", numberField: "receiptNumber", partyKind: "customer" },
+  { docType: "supplierPayment", modelKey: "SupplierPayment", numberField: "paymentNumber", partyKind: "supplier" },
+  { docType: "accountingNote", modelKey: "AccountingNote", numberField: "noteNumber", partyKind: "party" },
+  { docType: "expense", modelKey: "Expense", numberField: "expenseNumber", partyKind: "supplierOptional" },
+  { docType: "supplierQuotation", modelKey: "SupplierQuotation", numberField: "quotationNumber", partyKind: "supplier" },
+  { docType: "purchaseRfq", modelKey: "PurchaseRfq", numberField: "rfqNumber", partyKind: "none" },
+  { docType: "purchaseRequisition", modelKey: "PurchaseRequisition", numberField: "requisitionNumber", partyKind: "none" },
+];
+
+const normalizeSharedDoc = (doc, resolvedDocType, resolvedRef) => {
+  if (!doc) return doc;
+  const normalized = { ...doc };
+  normalized.resolvedDocType = resolvedDocType;
+  normalized.resolvedRef = String(resolvedRef || "");
+  normalized.isPurchaseBill = resolvedDocType === "purchaseBill";
+  normalized.isSalesInvoice = resolvedDocType === "invoice";
+
+  normalized.invoiceNumber = normalized.resolvedRef || normalized.invoiceNumber || normalized.billNumber || "";
+  normalized.customerName =
+    normalized.customerName ||
+    normalized.supplierName ||
+    normalized.vendorName ||
+    normalized.partyName ||
+    normalized.payeeName ||
+    "Party";
+  normalized.customerCode = normalized.customerCode || normalized.supplierCode || "";
+  normalized.customerPhone = normalized.customerPhone || normalized.supplierPhone || normalized.partyPhone || normalized.contactPhone || normalized.phone || null;
+  normalized.customerEmail = normalized.customerEmail || normalized.supplierEmail || normalized.partyEmail || normalized.email || null;
+  normalized.billingAddress =
+    normalized.billingAddress || normalized.supplierAddress || normalized.partyAddress || normalized.deliveryAddress || null;
+  normalized.shippingAddress = normalized.shippingAddress || normalized.billingAddress || null;
+  normalized.invoiceDate =
+    normalized.invoiceDate ||
+    normalized.billDate ||
+    normalized.deliveryDate ||
+    normalized.orderDate ||
+    normalized.quotationDate ||
+    normalized.returnDate ||
+    normalized.receiptDate ||
+    normalized.paymentDate ||
+    normalized.noteDate ||
+    normalized.expenseDate ||
+    normalized.rfqDate ||
+    normalized.requisitionDate ||
+    normalized.createdAt;
+
+  if (normalized.totalAmountPaise === undefined) {
+    if (normalized.amountPaise !== undefined) {
+      normalized.totalAmountPaise = normalized.amountPaise;
+    } else if (normalized.totalAmount !== undefined) {
+      normalized.totalAmountPaise = Math.round(Number(normalized.totalAmount) * 100);
+    }
+  }
+  if (normalized.outstandingAmountPaise === undefined && normalized.balanceAmount !== undefined) {
+    normalized.outstandingAmountPaise = Math.round(Number(normalized.balanceAmount) * 100);
+  }
+  return normalized;
+};
+
 const findInvoiceForShare = async ({
+  models,
   SalesInvoice,
   PurchaseBill,
   tenantId,
   invoiceId,
   invoiceNumber,
+  docType: requestedDocType,
 }) => {
   const number = normalizeInvoiceNumber(invoiceNumber);
 
   if (!invoiceId && !number) {
-    throw fail(400, "Invoice ID or invoice number is required");
+    throw fail(400, "Document ID or document number is required");
   }
 
   if (invoiceId && !isObjectId(invoiceId)) {
-    throw fail(400, "Invalid invoice ID");
+    throw fail(400, "Invalid document ID");
   }
 
-  let invoice = null;
+  const effectiveModels = models || { SalesInvoice, PurchaseBill };
+  const resolvedHint = normalizeRequestedDocType(requestedDocType, number);
 
-  if (invoiceId) {
-    invoice = await SalesInvoice.findOne({
-      _id: toObjectId(invoiceId),
-      tenantId,
-      isDeleted: { $ne: true },
-    }).lean();
-
-    if (!invoice && PurchaseBill) {
-      invoice = await PurchaseBill.findOne({
-        _id: toObjectId(invoiceId),
-        tenantId,
-        isDeleted: { $ne: true },
-      }).lean();
-      if (invoice) {
-        invoice.isPurchaseBill = true;
-      }
-    }
-
-    if (
-      invoice &&
-      number &&
-      normalizeInvoiceNumber(invoice.invoiceNumber || invoice.billNumber) !== number
-    ) {
-      throw fail(400, "Invoice ID and invoice number do not match");
-    }
-  }
-
-  if (!invoice && number) {
-    invoice = await SalesInvoice.findOne({
-      tenantId,
-      invoiceNumber: number,
-      isDeleted: { $ne: true },
-    }).lean();
-
-    if (!invoice && PurchaseBill) {
-      invoice = await PurchaseBill.findOne({
-        tenantId,
-        $or: [
-          { billNumber: number },
-          { billNumber: number.toUpperCase() },
-          { supplierInvoiceNumber: number },
-        ],
-        isDeleted: { $ne: true },
-      }).lean();
-      if (invoice) {
-        invoice.isPurchaseBill = true;
+  if (resolvedHint && registry[resolvedHint]) {
+    const handler = registry[resolvedHint];
+    const refCandidates = [number, invoiceId].filter(Boolean);
+    for (const candidate of refCandidates) {
+      try {
+        const loaded = await handler.load({
+          models: effectiveModels,
+          tenantId,
+          ref: String(candidate),
+        });
+        if (loaded) {
+          const refNum = handler.number ? handler.number(loaded) : number || String(loaded._id);
+          return normalizeSharedDoc(loaded, resolvedHint, refNum);
+        }
+      } catch (err) {
+        if (err?.statusCode !== 404) throw err;
       }
     }
   }
 
-  if (!invoice) {
-    console.warn("Share: invoice not found", {
-      tenantId: String(tenantId),
-      invoiceId: invoiceId ? String(invoiceId) : undefined,
-      invoiceNumber: number || undefined,
-    });
+  // Generic probe across all models when explicit docType was not sent or missed
+  const orderedProbes = resolvedHint
+    ? [
+        ...PROBE_MODELS.filter((p) => p.docType === resolvedHint),
+        ...PROBE_MODELS.filter((p) => p.docType !== resolvedHint),
+      ]
+    : PROBE_MODELS;
 
-    throw fail(404, "Invoice not found for the selected tenant.");
+  for (const probe of orderedProbes) {
+    const Model = effectiveModels[probe.modelKey];
+    if (!Model) continue;
+
+    let doc = null;
+    if (invoiceId) {
+      let q = Model.findOne({ _id: toObjectId(invoiceId), tenantId, isDeleted: { $ne: true } });
+      if (probe.sort) q = q.sort(probe.sort);
+      doc = await q.lean();
+    }
+    if (!doc && number) {
+      const orClauses = [
+        { [probe.numberField]: number },
+        { [probe.numberField]: String(invoiceNumber || "").trim() },
+      ];
+      for (const extra of probe.extraFields || []) {
+        orClauses.push({ [extra]: number }, { [extra]: String(invoiceNumber || "").trim() });
+      }
+      let q = Model.findOne({ tenantId, $or: orClauses, isDeleted: { $ne: true } });
+      if (probe.sort) q = q.sort(probe.sort);
+      doc = await q.lean();
+    }
+
+    if (doc) {
+      await enrichParty(effectiveModels, tenantId, doc, probe.partyKind);
+      const refNum = doc[probe.numberField] || number || String(doc._id);
+      return normalizeSharedDoc(doc, probe.docType, refNum);
+    }
   }
 
-  // Normalize purchase bill fields to match invoice interface expected by WhatsApp/Email templates
-  if (invoice.isPurchaseBill) {
-    invoice.invoiceNumber = invoice.billNumber;
-    invoice.customerName = invoice.supplierName || invoice.vendorName || "Supplier";
-    invoice.customerPhone = invoice.contactPhone || invoice.supplierPhone || invoice.phone;
-    invoice.customerEmail = invoice.supplierEmail || invoice.email;
-    invoice.invoiceDate = invoice.billDate || invoice.createdAt;
-    if (invoice.totalAmountPaise === undefined && invoice.totalAmount) {
-      invoice.totalAmountPaise = Math.round(Number(invoice.totalAmount) * 100);
-    }
-    if (invoice.outstandingAmountPaise === undefined && invoice.balanceAmount !== undefined) {
-      invoice.outstandingAmountPaise = Math.round(Number(invoice.balanceAmount) * 100);
-    }
-  }
+  console.warn("Share: document not found", {
+    tenantId: String(tenantId),
+    docType: requestedDocType || undefined,
+    invoiceId: invoiceId ? String(invoiceId) : undefined,
+    invoiceNumber: number || undefined,
+  });
 
-  return invoice;
+  throw fail(404, "Document not found for the selected tenant.");
 };
 
 /* ================================================================
@@ -279,11 +409,14 @@ const findInvoiceForShare = async ({
 exports.send = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
   const userId = getUserId(req);
-  const SalesInvoice = getSalesInvoiceModel(req);
-
+  const tenantModels = getTenantModels(req);
   const {
     invoiceId,
     invoiceNumber,
+    deliveryNoteId,
+    deliveryNoteNumber,
+    docType,
+    documentType,
     channel,
     kind,
     to,
@@ -291,6 +424,9 @@ exports.send = wrap(async (req, res) => {
     message,
     templateId,
   } = req.body || {};
+
+  const docId = invoiceId || deliveryNoteId;
+  const docNumber = invoiceNumber || deliveryNoteNumber;
 
   /* ---------- VALIDATION ---------- */
 
@@ -306,8 +442,8 @@ exports.send = wrap(async (req, res) => {
     throw fail(400, "Recipient is required");
   }
 
-  if (!invoiceId && !invoiceNumber) {
-    throw fail(400, "Invoice ID or invoice number is required");
+  if (!docId && !docNumber) {
+    throw fail(400, "Document ID or number is required");
   }
 
   if (
@@ -317,23 +453,29 @@ exports.send = wrap(async (req, res) => {
     throw fail(400, "Enter a valid recipient email address");
   }
 
-  /* ---------- FETCH INVOICE ---------- */
+  /* ---------- FETCH DOCUMENT ---------- */
 
   const invoice = await findInvoiceForShare({
-    SalesInvoice,
-    PurchaseBill: getPurchaseBillModel(req),
+    models: tenantModels,
+    SalesInvoice: tenantModels.SalesInvoice,
+    PurchaseBill: tenantModels.PurchaseBill,
     tenantId,
-    invoiceId,
-    invoiceNumber,
+    invoiceId: docId,
+    invoiceNumber: docNumber,
+    docType: docType || documentType,
   });
 
   if (invoice.status === "CANCELLED") {
-    throw fail(400, "Invoice is cancelled");
+    throw fail(400, "Cancelled document cannot be shared");
   }
+
+  const resolvedDocType = invoice.resolvedDocType || (invoice.isPurchaseBill ? "purchaseBill" : "invoice");
+  const resolvedRef = invoice.resolvedRef || invoice.invoiceNumber;
 
   if (
     kind === "reminder" &&
-    (invoice.status !== "POSTED" || invoice.paymentStatus === "PAID")
+    resolvedDocType === "invoice" &&
+    (invoice.status !== "POSTED" || invoice.paymentStatus === "PAID" || invoice.paymentStatus === "SETTLED")
   ) {
     throw fail(400, "Reminders are only for posted, unpaid invoices");
   }
@@ -437,22 +579,42 @@ exports.send = wrap(async (req, res) => {
   try {
     /* ---------- TEMPLATE VARIABLES ---------- */
 
-    const values = T.buildValues(invoice);
+    const values = T.buildValues(invoice, req.tenant);
 
     /* ---------- GENERATE PDF ---------- */
 
     const wantsPdf =
       req.body?.attachInvoicePdf === true ||
+      req.body?.attachDeliveryPdf === true ||
       Boolean(template?.attachPdf) ||
-      (kind === "invoice" && req.body?.attachInvoicePdf !== false && template?.name?.includes("pdf"));
+      (kind === "invoice" &&
+        req.body?.attachInvoicePdf !== false &&
+        req.body?.attachDeliveryPdf !== false &&
+        template?.name?.includes("pdf"));
 
-    const pdf = wantsPdf ? await buildInvoicePdf(invoice) : null;
-
-    if (wantsPdf && !pdf) {
-      throw new Error("Invoice PDF generation failed");
+    let pdf = null;
+    if (wantsPdf) {
+      try {
+        pdf = await renderDocumentPdf({
+          tenantId,
+          docType: resolvedDocType,
+          ref: resolvedRef,
+        });
+      } catch (renderErr) {
+        console.warn(
+          "Share: renderDocumentPdf failed, using pdfkit fallback:",
+          renderErr?.message || renderErr,
+        );
+        pdf = await buildInvoicePdf(invoice, req.tenant);
+      }
     }
 
-    const filename = `${invoice.invoiceNumber}.pdf`;
+    if (wantsPdf && !pdf) {
+      throw new Error("Document PDF generation failed");
+    }
+
+    const docLabel = DOC_LABELS[resolvedDocType] || "Document";
+    const filename = `${resolvedRef}.pdf`;
 
     let providerId;
 
@@ -465,13 +627,20 @@ exports.send = wrap(async (req, res) => {
         throw new Error("Email service is not configured on the server");
       }
 
+      const companyName =
+        req.tenant?.businessName ||
+        req.tenant?.companyName ||
+        req.tenant?.name ||
+        values.companyName ||
+        "TrustIQ";
+
       const renderedSubject = template?.subject
         ? T.renderNamed(template.subject, values)
-        : subject || `Invoice ${invoice.invoiceNumber} from TrustIQ`;
+        : subject || `${docLabel} ${resolvedRef} from ${companyName}`;
 
       const renderedText = template
         ? T.renderNamed(template.body, values)
-        : message || `Please find attached invoice ${invoice.invoiceNumber}.`;
+        : message || `Please find attached ${docLabel.toLowerCase()} ${resolvedRef}.`;
 
       providerId = await sendMail({
         to: String(to).trim(),
