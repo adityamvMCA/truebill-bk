@@ -1386,4 +1386,212 @@ const getGstr3b = async ({ tenant, fromDate, toDate }) => {
   };
 };
 
-module.exports = { getGstr1, getGstr3b };
+const toRupeesPaise = (val) => {
+  const n = Number(val ?? 0);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(n * 100);
+};
+
+const normalizeGstr2bPortalRows = (input) => {
+  if (Array.isArray(input)) return input;
+  const rows = [];
+  const b2bList = input?.data?.docdata?.b2b || input?.docdata?.b2b || input?.b2b || [];
+  if (Array.isArray(b2bList)) {
+    for (const sup of b2bList) {
+      const gstin = String(sup?.ctin || sup?.supplierGstin || "").trim().toUpperCase();
+      const supName = String(sup?.trdnm || sup?.supplierName || "").trim();
+      for (const inv of sup?.inv || []) {
+        const items = Array.isArray(inv?.items) ? inv.items : [];
+        let txval = 0;
+        let igst = 0;
+        let cgst = 0;
+        let sgst = 0;
+        if (items.length > 0) {
+          for (const it of items) {
+            txval += Number(it?.txval || 0);
+            igst += Number(it?.igst || 0);
+            cgst += Number(it?.cgst || 0);
+            sgst += Number(it?.sgst || 0);
+          }
+        } else {
+          txval = Number(inv?.txval || 0);
+          igst = Number(inv?.igst || 0);
+          cgst = Number(inv?.cgst || 0);
+          sgst = Number(inv?.sgst || 0);
+        }
+        rows.push({
+          supplierGstin: gstin,
+          supplierName: supName,
+          invoiceNumber: String(inv?.inum || inv?.invoiceNumber || "").trim(),
+          invoiceDate: inv?.dt || inv?.invoiceDate || null,
+          taxableValue: Number(txval.toFixed(2)),
+          igst: Number(igst.toFixed(2)),
+          cgst: Number(cgst.toFixed(2)),
+          sgst: Number(sgst.toFixed(2)),
+          invoiceTotal: Number(inv?.val || txval + igst + cgst + sgst || 0),
+        });
+      }
+    }
+  }
+  return rows;
+};
+
+const reconcileGstr2b = async ({ tenant, fromDate, toDate, portalData }) => {
+  const { models, tenantId } = resolveContext(tenant);
+  const { start, end } = parsePeriod({ fromDate, toDate });
+  const portalRows = normalizeGstr2bPortalRows(portalData);
+
+  const bills = await models.PurchaseBill.find({
+    tenantId,
+    isDeleted: false,
+    status: "POSTED",
+    billDate: { $gte: start, $lt: end },
+  })
+    .select(
+      "billNumber supplierName supplierGstNo supplierInvoiceNumber supplierInvoiceNumberNormalized billDate taxableAmountPaise cgstAmountPaise sgstAmountPaise igstAmountPaise totalAmountPaise",
+    )
+    .sort({ billDate: 1 })
+    .lean();
+
+  const makeKey = (gstin, invNo) =>
+    `${String(gstin || "").trim().toUpperCase()}__${String(invNo || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")}`;
+
+  const portalMap = new Map();
+  for (const row of portalRows) {
+    const key = makeKey(row.supplierGstin, row.invoiceNumber);
+    const taxablePaise = toRupeesPaise(row.taxableValue);
+    const igstPaise = toRupeesPaise(row.igst);
+    const cgstPaise = toRupeesPaise(row.cgst);
+    const sgstPaise = toRupeesPaise(row.sgst);
+    const itcPaise = igstPaise + cgstPaise + sgstPaise;
+    const prev = portalMap.get(key);
+    if (prev) {
+      prev.taxablePaise += taxablePaise;
+      prev.igstPaise += igstPaise;
+      prev.cgstPaise += cgstPaise;
+      prev.sgstPaise += sgstPaise;
+      prev.itcPaise += itcPaise;
+    } else {
+      portalMap.set(key, {
+        key,
+        supplierGstin: String(row.supplierGstin || "").trim().toUpperCase(),
+        supplierName: String(row.supplierName || "").trim(),
+        invoiceNumber: String(row.invoiceNumber || "").trim().toUpperCase(),
+        invoiceDate: row.invoiceDate || null,
+        taxablePaise,
+        igstPaise,
+        cgstPaise,
+        sgstPaise,
+        itcPaise,
+      });
+    }
+  }
+
+  const matchedKeys = new Set();
+  const rows = [];
+  let matchedCount = 0;
+  let mismatchCount = 0;
+  let missingInBooksCount = 0;
+  let missingIn2bCount = 0;
+  let portalItcPaise = 0;
+  let booksItcPaise = 0;
+  let matchedItcPaise = 0;
+  let atRiskItcPaise = 0;
+
+  for (const bill of bills) {
+    const booksItc =
+      num(bill.cgstAmountPaise) + num(bill.sgstAmountPaise) + num(bill.igstAmountPaise);
+    booksItcPaise += booksItc;
+
+    const invNo = bill.supplierInvoiceNumber || bill.billNumber;
+    const key = makeKey(bill.supplierGstNo, invNo);
+    const portal = portalMap.get(key);
+
+    if (!portal) {
+      missingIn2bCount += 1;
+      atRiskItcPaise += booksItc;
+      rows.push({
+        status: "MISSING_IN_2B",
+        supplierGstin: bill.supplierGstNo || "-",
+        supplierName: bill.supplierName,
+        invoiceNumber: invNo,
+        billNumber: bill.billNumber,
+        invoiceDate: bill.billDate,
+        booksTaxablePaise: num(bill.taxableAmountPaise),
+        booksItcPaise: booksItc,
+        portalTaxablePaise: 0,
+        portalItcPaise: 0,
+        differencePaise: booksItc,
+      });
+      continue;
+    }
+
+    matchedKeys.add(key);
+    portalItcPaise += portal.itcPaise;
+    const taxDiff = booksItc - portal.itcPaise;
+    const taxableDiff = num(bill.taxableAmountPaise) - portal.taxablePaise;
+    const isMatched = Math.abs(taxDiff) <= 100 && Math.abs(taxableDiff) <= 100;
+
+    if (isMatched) {
+      matchedCount += 1;
+      matchedItcPaise += Math.min(booksItc, portal.itcPaise);
+    } else {
+      mismatchCount += 1;
+      if (taxDiff > 0) atRiskItcPaise += taxDiff;
+    }
+
+    rows.push({
+      status: isMatched ? "MATCHED" : "MISMATCH",
+      supplierGstin: bill.supplierGstNo || portal.supplierGstin || "-",
+      supplierName: bill.supplierName || portal.supplierName || "-",
+      invoiceNumber: invNo,
+      billNumber: bill.billNumber,
+      invoiceDate: bill.billDate,
+      booksTaxablePaise: num(bill.taxableAmountPaise),
+      booksItcPaise: booksItc,
+      portalTaxablePaise: portal.taxablePaise,
+      portalItcPaise: portal.itcPaise,
+      differencePaise: taxDiff,
+    });
+  }
+
+  for (const [key, portal] of portalMap.entries()) {
+    if (matchedKeys.has(key)) continue;
+    portalItcPaise += portal.itcPaise;
+    missingInBooksCount += 1;
+    rows.push({
+      status: "MISSING_IN_BOOKS",
+      supplierGstin: portal.supplierGstin || "-",
+      supplierName: portal.supplierName || "-",
+      invoiceNumber: portal.invoiceNumber,
+      billNumber: null,
+      invoiceDate: portal.invoiceDate,
+      booksTaxablePaise: 0,
+      booksItcPaise: 0,
+      portalTaxablePaise: portal.taxablePaise,
+      portalItcPaise: portal.itcPaise,
+      differencePaise: -portal.itcPaise,
+    });
+  }
+
+  return {
+    period: { fromDate: normalizeText(fromDate), toDate: normalizeText(toDate) },
+    summary: {
+      totalRows: rows.length,
+      matchedCount,
+      mismatchCount,
+      missingInBooksCount,
+      missingIn2bCount,
+      portalItcPaise,
+      booksItcPaise,
+      matchedItcPaise,
+      atRiskItcPaise,
+    },
+    rows,
+  };
+};
+
+module.exports = { getGstr1, getGstr3b, reconcileGstr2b };

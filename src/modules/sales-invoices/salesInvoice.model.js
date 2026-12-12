@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { ewayBillSchema } = require("./ewayBill/ewayBill.schema");
+const { eInvoiceSchema } = require("./eInvoice/eInvoice.schema");
 
 const integerPaise = (required = true) => ({
   type: Number,
@@ -223,8 +224,21 @@ const salesInvoiceSchema = new mongoose.Schema(
 
     paymentMode: {
       type: String,
-      enum: ["CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT"],
+      enum: ["CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT", "SPLIT"],
       default: null,
+    },
+
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      default: null,
+    },
+
+    warehouseName: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 200,
     },
 
     invoiceDate: {
@@ -273,6 +287,11 @@ const salesInvoiceSchema = new mongoose.Schema(
     // Embedded e-way bill details and history
     ewayBill: {
       type: ewayBillSchema,
+      default: () => ({}),
+    },
+
+    eInvoice: {
+      type: eInvoiceSchema,
       default: () => ({}),
     },
 

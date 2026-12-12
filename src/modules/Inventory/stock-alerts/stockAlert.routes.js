@@ -3,6 +3,7 @@ const express = require("express");
 const {
   getLowStockProducts,
   getStockSummary,
+  getExpiringProducts,
 } = require("./stockAlert.controller");
 
 const Joi = require("joi");
@@ -58,5 +59,7 @@ router.get(
   validateList,
   getLowStockProducts,
 );
+
+router.get("/expiring", requirePermission("product.view"), getExpiringProducts);
 
 module.exports = router;

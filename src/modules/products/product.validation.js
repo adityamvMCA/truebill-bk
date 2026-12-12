@@ -58,6 +58,9 @@ const productFields = {
 
   salePrice: Joi.number().min(0).max(1000000000).precision(2).strict(),
   purchasePrice: Joi.number().min(0).max(1000000000).precision(2).strict(),
+  mrp: Joi.number().min(0).max(1000000000).precision(2).allow(null).strict(),
+  batchNumber: Joi.string().trim().uppercase().max(80).allow("", null),
+  expiryDate: Joi.date().iso().allow("", null),
   trackInventory: Joi.boolean().strict(),
   openingStock: Joi.number().min(0).max(1000000).precision(3).strict(),
   openingStockRate: Joi.number().min(0).max(1000000000).precision(2).strict(),

@@ -151,7 +151,9 @@ const getStockSummary = async ({ tenant }) => {
 
   const { Product } = models;
 
-  const [totalProducts, lowStock, outOfStock, criticalStock] =
+  const thirtyDaysFromNow = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  const [totalProducts, lowStock, outOfStock, criticalStock, expiringSoon] =
     await Promise.all([
       Product.countDocuments({
         tenantId,
@@ -207,6 +209,13 @@ const getStockSummary = async ({ tenant }) => {
           ],
         },
       }),
+
+      Product.countDocuments({
+        tenantId,
+        isDeleted: false,
+        status: "ACTIVE",
+        expiryDate: { $ne: null, $lte: thirtyDaysFromNow },
+      }),
     ]);
 
   return {
@@ -214,10 +223,79 @@ const getStockSummary = async ({ tenant }) => {
     lowStock,
     outOfStock,
     criticalStock,
+    expiringSoon,
+  };
+};
+
+const getExpiringProducts = async ({
+  tenant,
+  days = 30,
+  includeExpired = true,
+  search = "",
+  page = 1,
+  limit = 20,
+}) => {
+  const { models, tenantId } = resolveContext(tenant);
+  const { Product } = models;
+
+  const lookaheadDays = Math.min(Math.max(Math.floor(Number(days) || 30), 1), 365);
+  const currentPage = Math.max(Math.floor(Number(page) || 1), 1);
+  const pageLimit = Math.min(Math.max(Math.floor(Number(limit) || 20), 1), 100);
+  const skip = (currentPage - 1) * pageLimit;
+
+  const now = new Date();
+  const cutoff = new Date(now.getTime() + lookaheadDays * 24 * 60 * 60 * 1000);
+
+  const expiryFilter = includeExpired ? { $ne: null, $lte: cutoff } : { $gte: now, $lte: cutoff };
+  const filter = {
+    tenantId,
+    isDeleted: false,
+    status: "ACTIVE",
+    expiryDate: expiryFilter,
+  };
+
+  const searchText = normalizeText(search);
+  if (searchText) {
+    const escaped = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(escaped, "i");
+    filter.$or = [{ name: regex }, { productCode: regex }, { batchNumber: regex }];
+  }
+
+  const [data, total] = await Promise.all([
+    Product.find(filter)
+      .sort({ expiryDate: 1, name: 1 })
+      .skip(skip)
+      .limit(pageLimit)
+      .select("productCode name category brand unit currentStock salePrice mrp batchNumber expiryDate status")
+      .lean(),
+    Product.countDocuments(filter),
+  ]);
+
+  const enriched = data.map((product) => {
+    const exp = product.expiryDate ? new Date(product.expiryDate) : null;
+    const daysRemaining = exp ? Math.ceil((exp.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)) : null;
+    const alertLevel = daysRemaining !== null && daysRemaining <= 0 ? "EXPIRED" : "EXPIRING_SOON";
+    return {
+      ...product,
+      daysRemaining,
+      alertLevel,
+    };
+  });
+
+  return {
+    data: enriched,
+    summary: { totalExpiringItems: total, lookaheadDays },
+    pagination: {
+      page: currentPage,
+      limit: pageLimit,
+      total,
+      totalPages: Math.ceil(total / pageLimit),
+    },
   };
 };
 
 module.exports = {
   getLowStockProducts,
   getStockSummary,
+  getExpiringProducts,
 };

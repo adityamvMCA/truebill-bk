@@ -37,6 +37,9 @@ const EDITABLE_FIELDS = [
   "gstRate",
   "salePrice",
   "purchasePrice",
+  "mrp",
+  "batchNumber",
+  "expiryDate",
   "trackInventory",
   "reorderLevel",
   "status",
@@ -382,6 +385,38 @@ const buildProductFields = (payload, creating = false) => {
         scale: 100,
         maximum: 1000000000,
       });
+    }
+  }
+
+  if (creating || hasOwn(payload, "mrp")) {
+    fields.mrp =
+      payload.mrp === null || payload.mrp === undefined || payload.mrp === ""
+        ? null
+        : validateScaledNumber({
+            value: payload.mrp,
+            label: "MRP",
+            scale: 100,
+            maximum: 1000000000,
+          });
+  }
+
+  if (creating || hasOwn(payload, "batchNumber")) {
+    const cleanBatch = String(payload.batchNumber ?? "").trim().toUpperCase();
+    if (cleanBatch.length > 80) {
+      throw createError("Batch number cannot exceed 80 characters");
+    }
+    fields.batchNumber = cleanBatch || null;
+  }
+
+  if (creating || hasOwn(payload, "expiryDate")) {
+    if (!payload.expiryDate) {
+      fields.expiryDate = null;
+    } else {
+      const parsedExpiry = new Date(payload.expiryDate);
+      if (Number.isNaN(parsedExpiry.getTime())) {
+        throw createError("Invalid expiry date");
+      }
+      fields.expiryDate = parsedExpiry;
     }
   }
 

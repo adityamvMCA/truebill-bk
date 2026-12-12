@@ -1,8 +1,10 @@
 const crypto = require("crypto");
+const bcrypt = require("bcrypt");
 const User = require("../models/User");
 const Tenant = require("../models/Tenant");
 const LoginOtp = require("../models/LoginOtp");
 const { sendText } = require("./whatsapp");
+const { sendMail } = require("./mailer");
 
 const OTP_EXPIRY_MINUTES = 10;
 const RESEND_COOLDOWN_SECONDS = 30;
@@ -362,6 +364,183 @@ const verifyOtp = async ({ phone, otp, userId }) => {
   return { valid: true, user };
 };
 
+const maskEmail = (email) => {
+  const clean = String(email || "").trim();
+  const [userPart, domainPart] = clean.split("@");
+  if (!userPart || !domainPart) return "";
+  const shown = userPart.slice(0, 2);
+  return `${shown}${"*".repeat(Math.max(2, userPart.length - 2))}@${domainPart}`;
+};
+
+const findActiveUserForReset = async (identifier) => {
+  const input = String(identifier || "").trim();
+  if (!input) throw new Error("Registered email, username, or mobile number is required");
+
+  const lower = input.toLowerCase();
+  const digits = input.replace(/\D/g, "");
+  const conditions = [{ email: lower }, { username: lower }];
+  if (digits.length >= 10) {
+    conditions.push({ phone: { $regex: new RegExp(`${digits.slice(-10)}$`) } });
+  }
+
+  let user = await User.findOne({ $or: conditions, isActive: true });
+
+  if (!user && digits.length >= 10) {
+    const matches = await findUsersByPhone(digits);
+    user = matches.find((u) => u.role === "admin") || matches[0] || null;
+    if (user?._id) {
+      user = await User.findById(user._id);
+    }
+  }
+
+  if (!user || !user.isActive) {
+    throw new Error("No active account found for that email, username, or mobile number");
+  }
+
+  return user;
+};
+
+const requestPasswordResetOtp = async ({ identifier }) => {
+  const user = await findActiveUserForReset(identifier);
+  const { local10, international } = normalizePhone(user.phone || identifier);
+  const phoneKey = local10 && local10.length >= 10 ? local10 : `email:${user.email}`;
+
+  const existing = await LoginOtp.findOne({
+    userId: user._id,
+    purpose: "PASSWORD_RESET",
+  }).sort({ createdAt: -1 });
+
+  if (existing) {
+    const elapsedSeconds = Math.floor((Date.now() - new Date(existing.createdAt).getTime()) / 1000);
+    if (elapsedSeconds < RESEND_COOLDOWN_SECONDS) {
+      throw new Error(`Please wait ${RESEND_COOLDOWN_SECONDS - elapsedSeconds}s before requesting another code.`);
+    }
+  }
+
+  const otpCode = generateOtp();
+  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
+  const deliveryChannels = [];
+  const errors = [];
+
+  if (user.email && process.env.MAIL_EMAIL && process.env.MAIL_PASSWORD) {
+    try {
+      await sendMail({
+        to: user.email,
+        subject: "TrustIQ ERP - Password Reset Code",
+        html: `<div style="font-family:sans-serif;max-width:480px;margin:auto;padding:20px;border:1px solid #e2e8f0;border-radius:10px;">
+          <h2 style="margin:0 0 10px;color:#0f172a;">Reset Your Password</h2>
+          <p style="color:#475569;">Hi ${user.name || "User"}, use the verification code below to reset your TrustIQ ERP password:</p>
+          <div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:14px;background:#f8fafc;border-radius:8px;text-align:center;color:#2563eb;margin:14px 0;">${otpCode}</div>
+          <p style="color:#64748b;font-size:12px;">Valid for ${OTP_EXPIRY_MINUTES} minutes. Do not share this code with anyone.</p>
+        </div>`,
+      });
+      deliveryChannels.push("email");
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+
+  if (local10 && local10.length >= 10 && process.env.WHATSAPP_TOKEN && process.env.PHONE_NUMBER_ID) {
+    try {
+      await sendWhatsAppOtp({
+        to: international,
+        otpCode,
+        userName: user.name || "User",
+      });
+      deliveryChannels.push("whatsapp");
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+
+  if (deliveryChannels.length === 0) {
+    console.warn(`[Password Reset OTP fallback log] ${user.email}: ${otpCode}`);
+    throw new Error(
+      errors[0] || "Could not deliver verification code (configure Gmail SMTP or WhatsApp, or use a registered phone number).",
+    );
+  }
+
+  await LoginOtp.deleteMany({ userId: user._id, purpose: "PASSWORD_RESET" });
+  await LoginOtp.create({
+    phone: phoneKey,
+    otp: otpCode,
+    userId: user._id,
+    tenantId: user.tenantId || null,
+    purpose: "PASSWORD_RESET",
+    attempts: 0,
+    expiresAt,
+  });
+
+  return {
+    success: true,
+    userId: user._id,
+    deliveryChannels,
+    maskedEmail: user.email ? maskEmail(user.email) : null,
+    maskedPhone: local10 && local10.length >= 10 ? `+91 ${local10.slice(0, 2)}******${local10.slice(-2)}` : null,
+    cooldownSeconds: RESEND_COOLDOWN_SECONDS,
+    expiresInMinutes: OTP_EXPIRY_MINUTES,
+  };
+};
+
+const resetPasswordWithOtp = async ({ identifier, userId, otp, newPassword }) => {
+  const cleanOtp = String(otp || "").trim();
+  const cleanPass = String(newPassword || "");
+
+  if (!cleanOtp || cleanOtp.length < 4) {
+    throw new Error("Please enter a valid OTP code");
+  }
+  if (cleanPass.length < 6 || cleanPass.length > 128) {
+    throw new Error("New password must be between 6 and 128 characters");
+  }
+
+  let targetUser = null;
+  if (userId) {
+    targetUser = await User.findById(userId);
+  }
+  if (!targetUser) {
+    targetUser = await findActiveUserForReset(identifier);
+  }
+  if (!targetUser || !targetUser.isActive) {
+    throw new Error("User account is inactive or not found");
+  }
+
+  const otpRecord = await LoginOtp.findOne({
+    userId: targetUser._id,
+    purpose: "PASSWORD_RESET",
+    otp: cleanOtp,
+    expiresAt: { $gt: new Date() },
+  });
+
+  if (!otpRecord) {
+    const pending = await LoginOtp.findOne({
+      userId: targetUser._id,
+      purpose: "PASSWORD_RESET",
+    }).sort({ createdAt: -1 });
+
+    if (pending) {
+      if (new Date() > pending.expiresAt) {
+        await LoginOtp.deleteOne({ _id: pending._id });
+        throw new Error("Reset code expired. Please request a new code.");
+      }
+      pending.attempts = (pending.attempts || 0) + 1;
+      if (pending.attempts >= 5) {
+        await LoginOtp.deleteOne({ _id: pending._id });
+        throw new Error("Too many incorrect attempts. Please request a new code.");
+      }
+      await pending.save();
+      throw new Error(`Invalid reset code. ${5 - pending.attempts} attempt(s) remaining.`);
+    }
+
+    throw new Error("Invalid or expired reset code.");
+  }
+
+  targetUser.password = await bcrypt.hash(cleanPass, 10);
+  await targetUser.save();
+  await LoginOtp.deleteMany({ userId: targetUser._id, purpose: "PASSWORD_RESET" });
+
+  return { success: true };
+};
+
 module.exports = {
   normalizePhone,
   findUsersByPhone,
@@ -369,6 +548,8 @@ module.exports = {
   sendWhatsAppOtp,
   requestOtp,
   verifyOtp,
+  requestPasswordResetOtp,
+  resetPasswordWithOtp,
   RESEND_COOLDOWN_SECONDS,
   OTP_EXPIRY_MINUTES,
 };

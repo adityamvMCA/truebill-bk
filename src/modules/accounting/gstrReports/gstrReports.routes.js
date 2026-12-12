@@ -51,5 +51,6 @@ const guardExport = (req, res, next) =>
 router.get("/gstr1", viewGuard, guardExport, controller.getGstr1);
 
 router.get("/gstr3b", viewGuard, controller.getGstr3b);
+router.post("/gstr2b/reconcile", viewGuard, controller.reconcileGstr2b);
 
 module.exports = router;

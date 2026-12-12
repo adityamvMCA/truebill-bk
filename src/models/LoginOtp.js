@@ -27,6 +27,12 @@ const schema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    purpose: {
+      type: String,
+      enum: ["LOGIN", "PASSWORD_RESET"],
+      default: "LOGIN",
+      index: true,
+    },
     expiresAt: {
       type: Date,
       required: true,

@@ -113,6 +113,26 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
 
+    mrp: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+
+    batchNumber: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      maxlength: 80,
+    },
+
+    expiryDate: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+
     trackInventory: {
       type: Boolean,
       default: true,

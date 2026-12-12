@@ -536,6 +536,25 @@ const calculateInvoice = async ({
       session,
     }));
 
+  let warehouse = null;
+  if (payload.warehouseId) {
+    validateObjectId(payload.warehouseId, "warehouseId");
+    if (models.Warehouse) {
+      warehouse = await models.Warehouse.findOne({
+        _id: payload.warehouseId,
+        tenantId,
+        status: "ACTIVE",
+      })
+        .session(session)
+        .select("_id name code")
+        .lean();
+
+      if (!warehouse) {
+        throw createError("Selected warehouse not found or inactive", 404);
+      }
+    }
+  }
+
   const invoiceDate = parseDate(payload.invoiceDate, "Invoice date");
 
   const dueDate = parseDate(payload.dueDate, "Due date");
@@ -837,6 +856,9 @@ const calculateInvoice = async ({
     taxMode: payload.taxMode,
 
     updateStock: sourceOrder ? false : (payload.updateStock ?? false),
+
+    warehouseId: warehouse?._id || null,
+    warehouseName: warehouse?.name || null,
 
     items,
     ...totals,
@@ -1301,6 +1323,8 @@ const postInvoiceInTransaction = async (context) => {
         connection,
         userId,
 
+        warehouseId: invoice.warehouseId || undefined,
+
         productId: item.productId,
 
         movementType: "SALE",
@@ -1493,7 +1517,14 @@ const createQuickBill = async (args) => {
 
   const invoiceDateRaw = payload.invoiceDate || new Date().toISOString().slice(0, 10);
   const dueDateRaw = payload.dueDate || invoiceDateRaw;
-  const paymentMode = payload.paymentMode || "CASH";
+  const splitLegs = Array.isArray(payload.payments) && payload.payments.length > 0
+    ? payload.payments
+    : null;
+  const paymentMode = splitLegs
+    ? splitLegs.length === 1
+      ? splitLegs[0].paymentMode
+      : "SPLIT"
+    : payload.paymentMode || "CASH";
   const cleanPhone = normalizeText(payload.customerPhone);
   const cleanName = normalizeText(payload.customerName);
 
@@ -1553,61 +1584,106 @@ const createQuickBill = async (args) => {
 
   let finalInvoice = result.invoice;
   let receipt = null;
+  const receipts = [];
   let receiptWarning = null;
 
   if (paymentMode !== "CREDIT" && result.invoice.totalAmountPaise > 0) {
     const totalRupees = Number((result.invoice.totalAmountPaise / 100).toFixed(2));
-    const requestedPaid =
-      payload.paidAmount !== undefined && payload.paidAmount !== null
-        ? Number(payload.paidAmount)
-        : totalRupees;
-    const collectRupees = Math.min(totalRupees, Math.max(0, requestedPaid));
+    const legs = splitLegs
+      ? splitLegs.map((leg) => ({
+          paymentMode: leg.paymentMode,
+          receiptLedgerId: leg.receiptLedgerId || null,
+          amount: Number(Number(leg.amount || 0).toFixed(2)),
+          referenceNumber: normalizeOptionalText(leg.referenceNumber),
+        }))
+      : [
+          {
+            paymentMode,
+            receiptLedgerId: payload.receiptLedgerId || null,
+            amount: Number(
+              Math.min(
+                totalRupees,
+                Math.max(
+                  0,
+                  payload.paidAmount !== undefined && payload.paidAmount !== null
+                    ? Number(payload.paidAmount)
+                    : totalRupees,
+                ),
+              ).toFixed(2),
+            ),
+            referenceNumber: normalizeOptionalText(payload.referenceNumber),
+          },
+        ];
 
-    if (collectRupees > 0) {
-      try {
-        const { models, tenantId } = resolveContext(args);
-        const receiptLedger = await resolveQuickBillReceiptLedger({
-          models,
-          tenantId,
-          paymentMode,
-          receiptLedgerId: payload.receiptLedgerId,
-        });
+    const nonZeroLegs = legs.filter((l) => l.amount > 0);
+    const totalLegsAmount = Number(
+      nonZeroLegs.reduce((sum, l) => sum + l.amount, 0).toFixed(2),
+    );
 
-        if (!receiptLedger) {
-          receiptWarning = `Invoice posted, but no active ${paymentMode === "CASH" ? "Cash" : "Bank"} ledger was found to auto-record payment.`;
-        } else {
+    if (totalLegsAmount > totalRupees + 0.001) {
+      receiptWarning = `Collected payment (${totalLegsAmount.toFixed(2)}) exceeds invoice total (${totalRupees.toFixed(2)}); receipts skipped.`;
+    } else if (nonZeroLegs.length > 0) {
+      const { models, tenantId } = resolveContext(args);
+      const warnings = [];
+
+      for (let i = 0; i < nonZeroLegs.length; i += 1) {
+        const leg = nonZeroLegs[i];
+        try {
+          const receiptLedger = await resolveQuickBillReceiptLedger({
+            models,
+            tenantId,
+            paymentMode: leg.paymentMode,
+            receiptLedgerId: leg.receiptLedgerId,
+          });
+
+          if (!receiptLedger) {
+            warnings.push(
+              `No active ${leg.paymentMode === "CASH" ? "Cash" : "Bank"} ledger found for ₹${leg.amount.toFixed(2)} ${leg.paymentMode}.`,
+            );
+            continue;
+          }
+
           const receiptResult = await customerReceiptService.createCustomerReceipt({
             tenant: args.tenant,
             userId: args.userId,
             ipAddress: args.ipAddress,
             payload: {
-              requestId: payload.requestId || crypto.randomUUID(),
+              requestId: i === 0 && payload.requestId ? payload.requestId : crypto.randomUUID(),
               customerId: String(result.customer._id),
               receiptLedgerId: String(receiptLedger._id),
               receiptDate: result.invoice.invoiceDate,
-              receiptMethod: paymentMode,
-              referenceNumber: normalizeOptionalText(payload.referenceNumber),
-              amount: Number(collectRupees.toFixed(2)),
+              receiptMethod: leg.paymentMode,
+              referenceNumber: leg.referenceNumber,
+              amount: leg.amount,
               allocations: [
                 {
                   salesInvoiceId: String(result.invoice._id),
-                  amount: Number(collectRupees.toFixed(2)),
+                  amount: leg.amount,
                 },
               ],
               notes: normalizedNotes,
             },
           });
 
-          receipt = receiptResult?.receipt || null;
-
-          finalInvoice = await getSalesInvoiceByNumber({
-            tenant: args.tenant,
-            invoiceNumber: result.invoice.invoiceNumber,
-          });
+          if (receiptResult?.receipt) {
+            receipts.push(receiptResult.receipt);
+          }
+        } catch (err) {
+          console.error("Quick Bill receipt leg warning:", err);
+          warnings.push(err?.message || `${leg.paymentMode} receipt could not be recorded.`);
         }
-      } catch (err) {
-        console.error("Quick Bill receipt creation warning:", err);
-        receiptWarning = err?.message || "Invoice posted, but auto-receipt could not be recorded.";
+      }
+
+      if (receipts.length > 0) {
+        receipt = receipts[0];
+        finalInvoice = await getSalesInvoiceByNumber({
+          tenant: args.tenant,
+          invoiceNumber: result.invoice.invoiceNumber,
+        });
+      }
+
+      if (warnings.length > 0) {
+        receiptWarning = warnings.join(" ");
       }
     }
   }
@@ -1617,6 +1693,7 @@ const createQuickBill = async (args) => {
     customer: result.customer,
     customerCreated: result.customerCreated,
     receipt,
+    receipts,
     receiptWarning,
   };
 };
@@ -1667,7 +1744,26 @@ const createInvoiceFromSalesOrder = async (args) =>
 
     assertVersion(order, payload.version, "Sales Order");
 
-    const invoiceDate = parseDate(payload.invoiceDate, "Invoice date");
+    let warehouse = null;
+  if (payload.warehouseId) {
+    validateObjectId(payload.warehouseId, "warehouseId");
+    if (models.Warehouse) {
+      warehouse = await models.Warehouse.findOne({
+        _id: payload.warehouseId,
+        tenantId,
+        status: "ACTIVE",
+      })
+        .session(session)
+        .select("_id name code")
+        .lean();
+
+      if (!warehouse) {
+        throw createError("Selected warehouse not found or inactive", 404);
+      }
+    }
+  }
+
+  const invoiceDate = parseDate(payload.invoiceDate, "Invoice date");
 
     const orderDate = parseDate(order.orderDate, "Sales Order date");
 

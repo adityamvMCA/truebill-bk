@@ -67,6 +67,8 @@ const editableFields = {
     .trim()
     .pattern(/^[0-9+\-() ]{7,20}$/)
     .allow("", null),
+
+  warehouseId: objectId.allow("", null),
 };
 
 const createSalesInvoiceSchema = Joi.object({
@@ -105,12 +107,32 @@ const createQuickBillSchema = Joi.object({
   updateStock: Joi.boolean().strict().default(true),
 
   paymentMode: Joi.string()
-    .valid("CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT")
+    .valid("CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT", "SPLIT")
     .default("CASH"),
 
   receiptLedgerId: objectId.allow("", null),
 
   paidAmount: money,
+
+  payments: Joi.array()
+    .items(
+      Joi.object({
+        paymentMode: Joi.string()
+          .valid("CASH", "UPI", "CARD", "BANK_TRANSFER")
+          .required(),
+        receiptLedgerId: objectId.allow("", null),
+        amount: Joi.number()
+          .positive()
+          .max(1000000000)
+          .precision(2)
+          .strict()
+          .required(),
+        referenceNumber: Joi.string().trim().max(100).allow("", null),
+      }).unknown(false),
+    )
+    .max(10),
+
+  warehouseId: objectId.allow("", null),
 
   referenceNumber: Joi.string().trim().max(100).allow("", null),
 

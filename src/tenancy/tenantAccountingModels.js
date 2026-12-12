@@ -128,6 +128,17 @@ const {
   TdsChallan: LegacyTdsChallan,
 } = require("../modules/accounting/tds/tds.models");
 const LegacyTransporter = require("../modules/transporters/transporter.model");
+const LegacyCounterShift = require("../modules/sales-invoices/counter-shift/counterShift.model");
+const LegacyRecurringInvoice = require("../modules/sales-invoices/recurring/recurringInvoice.model");
+const LegacyPriceList = require("../modules/price-lists/priceList.model");
+const LegacyBudget = require("../modules/accounting/budgets/budget.model");
+const LegacyChequeRecord = require("../modules/accounting/cheques/cheque.model");
+const {
+  PaymentReminderConfig: LegacyPaymentReminderConfig,
+  PaymentReminderLog: LegacyPaymentReminderLog,
+} = require("../modules/payment-reminders/paymentReminder.model");
+const LegacyFixedAsset = require("../modules/fixed-assets/fixedAsset.model");
+const LegacyFiscalPeriodLock = require("../modules/accounting/year-closing/fiscalPeriodLock.model");
 const getTenantAccountingModels = (connection) => {
   assertConnection(connection);
 
@@ -179,6 +190,15 @@ const getTenantAccountingModels = (connection) => {
     ScanItem: LegacyScanItem,
     ScanEvent: LegacyScanEvent,
     UnknownBarcode: LegacyUnknownBarcode,
+    CounterShift: LegacyCounterShift,
+    RecurringInvoice: LegacyRecurringInvoice,
+    PriceList: LegacyPriceList,
+    Budget: LegacyBudget,
+    ChequeRecord: LegacyChequeRecord,
+    PaymentReminderConfig: LegacyPaymentReminderConfig,
+    PaymentReminderLog: LegacyPaymentReminderLog,
+    FixedAsset: LegacyFixedAsset,
+    FiscalPeriodLock: LegacyFiscalPeriodLock,
   };
 
   const models = {};

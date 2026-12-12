@@ -1,4 +1,5 @@
 const salesInvoiceService = require("./salesInvoice.service");
+const counterShiftService = require("./counter-shift/counterShift.service");
 const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getRequestContext = (req) => ({
@@ -81,6 +82,7 @@ const createQuickBill = async (req, res, next) => {
       customer: result.customer,
       customerCreated: result.customerCreated,
       receipt: result.receipt || null,
+      receipts: result.receipts || [],
       receiptWarning: result.receiptWarning || null,
     });
   } catch (error) {
@@ -172,6 +174,58 @@ const deleteSalesInvoice = async (req, res, next) => {
   }
 };
 
+const getCurrentShift = async (req, res, next) => {
+  try {
+    const data = await counterShiftService.getCurrentShift({
+      tenant: req.tenant,
+      userId: req.user.userId,
+    });
+    return res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const openShift = async (req, res, next) => {
+  try {
+    const shift = await counterShiftService.openShift({
+      tenant: req.tenant,
+      userId: req.user.userId,
+      payload: req.body,
+    });
+    return res.status(201).json({ success: true, message: `Shift ${shift.shiftNumber} opened`, shift });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const closeShift = async (req, res, next) => {
+  try {
+    const shift = await counterShiftService.closeShift({
+      tenant: req.tenant,
+      userId: req.user.userId,
+      shiftId: req.body?.shiftId,
+      payload: req.body,
+    });
+    return res.status(200).json({ success: true, message: `Shift ${shift.shiftNumber} closed`, shift });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const listShifts = async (req, res, next) => {
+  try {
+    const result = await counterShiftService.listShifts({
+      tenant: req.tenant,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createSalesInvoice,
   createQuickBill,
@@ -180,4 +234,8 @@ module.exports = {
   updateSalesInvoice,
   postSalesInvoice,
   deleteSalesInvoice,
+  getCurrentShift,
+  openShift,
+  closeShift,
+  listShifts,
 };

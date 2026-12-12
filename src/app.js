@@ -280,6 +280,12 @@ app.use("/api/ai", require("./routes/aiCashflow.routes"));
 app.use("/api/global-search", require("./routes/globalSearch.routes"));
 app.use("/api/hr", hrRoutes);
 app.use("/api/logistics", logisticsRoutes);
+app.use("/api/price-lists", require("./modules/price-lists/priceList.routes"));
+app.use("/api/budgets", require("./modules/accounting/budgets/budget.routes"));
+app.use("/api/cheques", require("./modules/accounting/cheques/cheque.routes"));
+app.use("/api/payment-reminders", require("./modules/payment-reminders/paymentReminder.routes"));
+app.use("/api/fixed-assets", require("./modules/fixed-assets/fixedAsset.routes"));
+app.use("/api/year-closing", require("./modules/accounting/year-closing/yearClosing.routes"));
 app.use(express.json({ limit: "5mb" }));
 app.use((req, res) =>
   res.status(404).json({

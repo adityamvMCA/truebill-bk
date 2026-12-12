@@ -9,6 +9,8 @@ const {
   validateInvoiceOrderBody,
 } = require("./salesInvoiceFromOrder.validation");
 const ewayBillRoutes = require("./ewayBill/ewayBill.routes");
+const eInvoiceRoutes = require("./eInvoice/eInvoice.routes");
+const recurringRoutes = require("./recurring/recurringInvoice.routes");
 const {
   createSalesInvoice,
   createQuickBill,
@@ -17,6 +19,10 @@ const {
   updateSalesInvoice,
   postSalesInvoice,
   deleteSalesInvoice,
+  getCurrentShift,
+  openShift,
+  closeShift,
+  listShifts,
 } = require("./salesInvoice.controller");
 
 const {
@@ -78,6 +84,13 @@ router.post(
   createQuickBill,
 );
 
+router.get("/shifts/current", requirePermission("salesInvoice.view"), getCurrentShift);
+router.get("/shifts", requirePermission("salesInvoice.view"), listShifts);
+router.post("/shifts/open", requirePermission("salesInvoice.create"), openShift);
+router.post("/shifts/close", requirePermission("salesInvoice.create"), closeShift);
+
+router.use("/recurring", recurringRoutes);
+
 router.get(
   "/number/:invoiceNumber",
   requirePermission("salesInvoice.view"),
@@ -124,4 +137,5 @@ router.post(
   createFromSalesOrder,
 );
 router.use("/number/:invoiceNumber/eway-bill", ewayBillRoutes);
+router.use("/number/:invoiceNumber/e-invoice", eInvoiceRoutes);
 module.exports = router;

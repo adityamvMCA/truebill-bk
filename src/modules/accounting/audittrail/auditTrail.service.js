@@ -22,6 +22,72 @@ const BOOKS = {
     partyField: "supplierName",
     dateField: "billDate",
   },
+  CUSTOMER_RECEIPT: {
+    label: "Customer Receipt",
+    numberField: "receiptNumber",
+    partyField: "customerName",
+    dateField: "receiptDate",
+  },
+  SUPPLIER_PAYMENT: {
+    label: "Supplier Payment",
+    numberField: "paymentNumber",
+    partyField: "supplierName",
+    dateField: "paymentDate",
+  },
+  SALESORDER: {
+    label: "Sales Order",
+    numberField: "orderNumber",
+    partyField: "customerName",
+    dateField: "orderDate",
+  },
+  PURCHASEORDER: {
+    label: "Purchase Order",
+    numberField: "orderNumber",
+    partyField: "supplierName",
+    dateField: "orderDate",
+  },
+  SALESQUOTATION: {
+    label: "Sales Quotation",
+    numberField: "quotationNumber",
+    partyField: "customerName",
+    dateField: "quotationDate",
+  },
+  DELIVERY_NOTE: {
+    label: "Delivery Note",
+    numberField: "deliveryNoteNumber",
+    partyField: "customerName",
+    dateField: "deliveryDate",
+  },
+  SALES_RETURN: {
+    label: "Sales Return",
+    numberField: "returnNumber",
+    partyField: "customerName",
+    dateField: "returnDate",
+  },
+  EXPENSE: {
+    label: "Expense",
+    numberField: "expenseNumber",
+    partyField: "categoryName",
+    dateField: "expenseDate",
+  },
+  CUSTOMER: {
+    label: "Customer",
+    numberField: "customerCode",
+    partyField: "customerName",
+    dateField: "createdAt",
+  },
+  SUPPLIER: {
+    label: "Supplier",
+    numberField: "supplierCode",
+    partyField: "supplierName",
+    dateField: "createdAt",
+  },
+  PRODUCT: {
+    label: "Product",
+    numberField: "productCode",
+    partyField: "name",
+    dateField: "createdAt",
+  },
 };
 
 const ACTIONS = ["CREATE", "UPDATE", "POST", "DELETE"];
@@ -359,8 +425,19 @@ const buildFilter = (tenantId, args, { ignoreAction = false, ignoreDates = false
     filter.$or = [
       { "newData.invoiceNumber": regex },
       { "newData.billNumber": regex },
+      { "newData.receiptNumber": regex },
+      { "newData.paymentNumber": regex },
+      { "newData.orderNumber": regex },
+      { "newData.quotationNumber": regex },
+      { "newData.deliveryNoteNumber": regex },
+      { "newData.returnNumber": regex },
+      { "newData.expenseNumber": regex },
+      { "newData.customerCode": regex },
+      { "newData.supplierCode": regex },
+      { "newData.productCode": regex },
       { "newData.customerName": regex },
       { "newData.supplierName": regex },
+      { "newData.name": regex },
       { "newData.supplierInvoiceNumber": regex },
     ];
   }
@@ -489,7 +566,52 @@ const getAuditDocuments = async (args) => {
           $first: {
             $ifNull: [
               "$newData.invoiceNumber",
-              { $ifNull: ["$newData.billNumber", { $ifNull: ["$oldData.invoiceNumber", "$oldData.billNumber"] }] },
+              {
+                $ifNull: [
+                  "$newData.billNumber",
+                  {
+                    $ifNull: [
+                      "$newData.receiptNumber",
+                      {
+                        $ifNull: [
+                          "$newData.paymentNumber",
+                          {
+                            $ifNull: [
+                              "$newData.orderNumber",
+                              {
+                                $ifNull: [
+                                  "$newData.quotationNumber",
+                                  {
+                                    $ifNull: [
+                                      "$newData.expenseNumber",
+                                      {
+                                        $ifNull: [
+                                          "$newData.customerCode",
+                                          {
+                                            $ifNull: [
+                                              "$newData.supplierCode",
+                                              {
+                                                $ifNull: [
+                                                  "$newData.productCode",
+                                                  { $ifNull: ["$oldData.invoiceNumber", "$oldData.billNumber"] },
+                                                ],
+                                              },
+                                            ],
+                                          },
+                                        ],
+                                      },
+                                    ],
+                                  },
+                                ],
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
             ],
           },
         },
@@ -497,7 +619,17 @@ const getAuditDocuments = async (args) => {
           $first: {
             $ifNull: [
               "$newData.customerName",
-              { $ifNull: ["$newData.supplierName", { $ifNull: ["$oldData.customerName", "$oldData.supplierName"] }] },
+              {
+                $ifNull: [
+                  "$newData.supplierName",
+                  {
+                    $ifNull: [
+                      "$newData.name",
+                      { $ifNull: ["$oldData.customerName", "$oldData.supplierName"] },
+                    ],
+                  },
+                ],
+              },
             ],
           },
         },

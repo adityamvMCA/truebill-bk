@@ -124,6 +124,9 @@ const SOURCE_PREFIXES = {
   TDS_DEDUCTION: "TD",
   TDS_PAYMENT: "TP",
   PAYROLL: "PAY",
+  PDC_CLEARANCE: "PDC",
+  DEPRECIATION: "DEP",
+  YEAR_CLOSING: "YC",
 };
 
 const postJournal = async ({

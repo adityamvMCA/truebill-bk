@@ -359,9 +359,41 @@ const me = async (req, res) => {
   }
 };
 
+const sendForgotPasswordOtp = async (req, res) => {
+  try {
+    const identifier = req.body?.identifier || req.body?.email || req.body?.phone;
+    if (!identifier) {
+      return fail(res, 400, "Email, username, or mobile number is required");
+    }
+
+    const result = await otpService.requestPasswordResetOtp({ identifier });
+    return res.json(result);
+  } catch (error) {
+    console.error("sendForgotPasswordOtp error:", error);
+    return fail(res, 400, error.message || "Failed to send password reset code");
+  }
+};
+
+const resetPassword = async (req, res) => {
+  try {
+    const { identifier, userId, otp, newPassword } = req.body || {};
+    await otpService.resetPasswordWithOtp({ identifier, userId, otp, newPassword });
+
+    return res.json({
+      success: true,
+      message: "Password updated successfully. You can now sign in.",
+    });
+  } catch (error) {
+    console.error("resetPassword error:", error);
+    return fail(res, 400, error.message || "Failed to reset password");
+  }
+};
+
 module.exports = {
   login,
   sendOtp,
   verifyOtpLogin,
+  sendForgotPasswordOtp,
+  resetPassword,
   me,
 };
