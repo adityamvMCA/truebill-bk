@@ -6,3 +6,7 @@ uploads/
 firebase-service-account.json
 *.json
 .env.tenant-test
+
+node_modules
+.git
+.env
