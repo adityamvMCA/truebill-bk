@@ -173,6 +173,15 @@ if (process.env.NODE_ENV !== "test") {
 //   }),
 // );
 
+app.get("/", (req, res) =>
+  res.status(200).json({
+    success: true,
+    message: "TrustIQ ERP API is running",
+    health: "/api/health",
+    time: new Date().toISOString(),
+  }),
+);
+
 app.get("/api/health", (req, res) =>
   res.json({
     success: true,
