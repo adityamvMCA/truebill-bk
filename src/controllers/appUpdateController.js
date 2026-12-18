@@ -21,6 +21,31 @@ const compareSemver = (a = "0.0.0", b = "0.0.0") => {
   return 0;
 };
 
+const findLatestLocalApk = () => {
+  try {
+    if (!fs.existsSync(DOWNLOADS_DIR)) return "";
+    const files = fs
+      .readdirSync(DOWNLOADS_DIR)
+      .filter((f) => f.toLowerCase().endsWith(".apk"))
+      .sort()
+      .reverse();
+    if (files.includes("truebill-latest.apk")) return "truebill-latest.apk";
+    return files[0] || "";
+  } catch {
+    return "";
+  }
+};
+
+const isUrlAvailableOnDisk = (url) => {
+  try {
+    const match = String(url || "").match(/\/downloads\/([^/?#]+)$/i);
+    if (!match?.[1]) return Boolean(url);
+    return fs.existsSync(path.join(DOWNLOADS_DIR, decodeURIComponent(match[1])));
+  } catch {
+    return false;
+  }
+};
+
 const getAndroidVersionPayload = async () => {
   const fallback = APP_VERSION.android || {
     latestVersion: "1.0.0",
@@ -31,23 +56,43 @@ const getAndroidVersionPayload = async () => {
 
   try {
     const dbRelease = await AppRelease.findOne({ platform: "android" }).lean();
-    if (!dbRelease) return fallback;
-
-    if (compareSemver(fallback.latestVersion, dbRelease.latestVersion) > 0) {
-      return fallback;
+    if (!dbRelease) {
+      return {
+        ...fallback,
+        apkAvailable:
+          isUrlAvailableOnDisk(fallback.downloadUrl) ||
+          Boolean(findLatestLocalApk()),
+      };
     }
 
+    if (compareSemver(fallback.latestVersion, dbRelease.latestVersion) > 0) {
+      return {
+        ...fallback,
+        apkAvailable:
+          isUrlAvailableOnDisk(fallback.downloadUrl) ||
+          Boolean(findLatestLocalApk()),
+      };
+    }
+
+    const downloadUrl = dbRelease.downloadUrl || fallback.downloadUrl;
     return {
       latestVersion: dbRelease.latestVersion,
       minimumVersion: dbRelease.minimumVersion || fallback.minimumVersion || "1.0.0",
       buildNumber: dbRelease.buildNumber || 0,
       updateRequired: Boolean(dbRelease.updateRequired),
-      downloadUrl: dbRelease.downloadUrl || fallback.downloadUrl,
+      downloadUrl,
       releaseNotes: dbRelease.releaseNotes || "",
       publishedAt: dbRelease.publishedAt,
+      apkAvailable:
+        isUrlAvailableOnDisk(downloadUrl) || Boolean(findLatestLocalApk()),
     };
   } catch {
-    return fallback;
+    return {
+      ...fallback,
+      apkAvailable:
+        isUrlAvailableOnDisk(fallback.downloadUrl) ||
+        Boolean(findLatestLocalApk()),
+    };
   }
 };
 

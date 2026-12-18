@@ -202,6 +202,37 @@ app.use(
     },
   }),
 );
+app.get("/downloads/:filename", async (req, res) => {
+  try {
+    const files = fs
+      .readdirSync(DOWNLOADS_DIR)
+      .filter((f) => f.toLowerCase().endsWith(".apk"))
+      .sort()
+      .reverse();
+    const fallbackApk = files.includes("truebill-latest.apk")
+      ? "truebill-latest.apk"
+      : files[0];
+    if (fallbackApk) {
+      res.setHeader("Content-Type", "application/vnd.android.package-archive");
+      return res.download(path.join(DOWNLOADS_DIR, fallbackApk), fallbackApk);
+    }
+    const payload = await getAndroidVersionPayload();
+    if (
+      payload?.downloadUrl &&
+      !/\/downloads\//i.test(payload.downloadUrl) &&
+      /^https?:\/\//i.test(payload.downloadUrl)
+    ) {
+      return res.redirect(302, payload.downloadUrl);
+    }
+  } catch {
+    // ignore fs errors and render friendly message
+  }
+  return res
+    .status(404)
+    .send(
+      "<html><body style='font-family:sans-serif;padding:40px;text-align:center'><h2>TrueBill Android APK Not Uploaded Yet</h2><p>The Dokploy /app/downloads volume does not contain an APK yet. Wait for GitHub Actions to publish a build or upload an APK via /api/app-update/upload-apk.</p></body></html>",
+    );
+});
 
 app.get("/api/app-version", async (req, res) => {
   const data = await getAndroidVersionPayload();
