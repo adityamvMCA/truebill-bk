@@ -191,18 +191,20 @@ app.get("/api/health", (req, res) =>
 );
 
 fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-app.use(
-  "/downloads",
-  express.static(DOWNLOADS_DIR, {
-    setHeaders: (res, filePath) => {
-      if (path.extname(filePath).toLowerCase() === ".apk") {
-        res.setHeader("Content-Type", "application/vnd.android.package-archive");
-        res.setHeader("Cache-Control", "public, max-age=300");
-      }
-    },
-  }),
-);
-app.get("/downloads/:filename", async (req, res) => {
+const downloadsStatic = express.static(DOWNLOADS_DIR, {
+  setHeaders: (res, filePath) => {
+    if (path.extname(filePath).toLowerCase() === ".apk") {
+      res.setHeader("Content-Type", "application/vnd.android.package-archive");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${path.basename(filePath)}"`,
+      );
+      res.setHeader("Cache-Control", "public, max-age=300");
+    }
+  },
+});
+
+const downloadsFallbackHandler = async (req, res) => {
   try {
     const files = fs
       .readdirSync(DOWNLOADS_DIR)
@@ -232,7 +234,12 @@ app.get("/downloads/:filename", async (req, res) => {
     .send(
       "<html><body style='font-family:sans-serif;padding:40px;text-align:center'><h2>TrueBill Android APK Not Uploaded Yet</h2><p>The Dokploy /app/downloads volume does not contain an APK yet. Wait for GitHub Actions to publish a build or upload an APK via /api/app-update/upload-apk.</p></body></html>",
     );
-});
+};
+
+app.use("/downloads", downloadsStatic);
+app.get("/downloads/:filename", downloadsFallbackHandler);
+app.use("/api/downloads", downloadsStatic);
+app.get("/api/downloads/:filename", downloadsFallbackHandler);
 
 app.get("/api/app-version", async (req, res) => {
   const data = await getAndroidVersionPayload();

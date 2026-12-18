@@ -74,7 +74,8 @@ const getAndroidVersionPayload = async () => {
       };
     }
 
-    const downloadUrl = dbRelease.downloadUrl || fallback.downloadUrl;
+    const rawUrl = dbRelease.downloadUrl || fallback.downloadUrl;
+    const downloadUrl = String(rawUrl || "").replace(/\/api\/downloads\//i, "/downloads/");
     return {
       latestVersion: dbRelease.latestVersion,
       minimumVersion: dbRelease.minimumVersion || fallback.minimumVersion || "1.0.0",
@@ -176,6 +177,12 @@ const publishAndroidRelease = async (req, res, next) => {
     let fileName = "";
     let fileSizeBytes = 0;
 
+    const resolvePublicOrigin = () =>
+      String(process.env.PUBLIC_API_ORIGIN || `${req.protocol}://${req.get("host")}`)
+        .trim()
+        .replace(/\/+$/, "")
+        .replace(/\/api$/i, "");
+
     if (req.file) {
       fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
       const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, "");
@@ -187,22 +194,13 @@ const publishAndroidRelease = async (req, res, next) => {
       fs.writeFileSync(latestPath, req.file.buffer);
       fileSizeBytes = req.file.size || req.file.buffer.length;
 
-      const publicOrigin = (
-        process.env.PUBLIC_API_ORIGIN ||
-        `${req.protocol}://${req.get("host")}`
-      ).replace(/\/+$/, "");
-
       if (!downloadUrl) {
-        downloadUrl = `${publicOrigin}/downloads/${fileName}`;
+        downloadUrl = `${resolvePublicOrigin()}/downloads/${fileName}`;
       }
     }
 
     if (!downloadUrl) {
-      const publicOrigin = (
-        process.env.PUBLIC_API_ORIGIN ||
-        `${req.protocol}://${req.get("host")}`
-      ).replace(/\/+$/, "");
-      downloadUrl = `${publicOrigin}/downloads/truebill-${version}.apk`;
+      downloadUrl = `${resolvePublicOrigin()}/downloads/truebill-${version}.apk`;
     }
 
     const saved = await AppRelease.findOneAndUpdate(
