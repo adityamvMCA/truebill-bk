@@ -14,4 +14,5 @@ RUN npm ci
 COPY . .
 RUN mkdir -p /app/downloads
 
-CMD ["npm", "run", "start"]
+EXPOSE 5001
+CMD ["node", "src/server.js"]
