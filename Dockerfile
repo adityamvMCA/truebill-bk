@@ -12,5 +12,6 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
+RUN mkdir -p /app/downloads
 
 CMD ["npm", "run", "start"]

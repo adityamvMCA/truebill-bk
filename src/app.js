@@ -1,4 +1,6 @@
 const express = require("express");
+const fs = require("fs");
+const path = require("path");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
@@ -10,6 +12,10 @@ const customerRoutes = require("./modules/customers/customer.routes");
 const ledgerRoutes = require("./routes/ledgerRoutes");
 const errorHandler = require("./middleware/errorHandler");
 const appVersion = require("./config/appVersion");
+const {
+  DOWNLOADS_DIR,
+  getAndroidVersionPayload,
+} = require("./controllers/appUpdateController");
 const notificationRoutes = require("./routes/notificationRoutes");
 const deviceTokenRoutes = require("./routes/deviceTokenRoutes");
 const notificationPreferenceRoutes = require("./routes/notificationPreferenceRoutes");
@@ -175,10 +181,24 @@ app.get("/api/health", (req, res) =>
   }),
 );
 
-app.get("/api/app-version", (req, res) => {
-  res.json({
+fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
+app.use(
+  "/downloads",
+  express.static(DOWNLOADS_DIR, {
+    setHeaders: (res, filePath) => {
+      if (path.extname(filePath).toLowerCase() === ".apk") {
+        res.setHeader("Content-Type", "application/vnd.android.package-archive");
+        res.setHeader("Cache-Control", "public, max-age=300");
+      }
+    },
+  }),
+);
+
+app.get("/api/app-version", async (req, res) => {
+  const data = await getAndroidVersionPayload();
+  return res.json({
     success: true,
-    data: appVersion.android,
+    data,
   });
 });
 

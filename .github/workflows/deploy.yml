@@ -1,9 +1,7 @@
-name: Deploy TrueBill API
+name: Legacy VPS API Deploy (Manual Only - Dokploy handles auto deploy)
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   deploy:
