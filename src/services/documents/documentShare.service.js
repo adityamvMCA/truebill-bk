@@ -11,6 +11,7 @@ const { decrypt } = require("../documents/secretBox");
 const { renderDocumentPdf, renderDocumentImage } = require("./pdfRenderer.service");
 const { createDocToken } = require("./documentToken");
 const { getDocumentType } = require("./registry");
+const { resolveModuleRule } = require("./whatsappModuleCatalog");
 const {
   getTenantAccountingModels,
 } = require("../../tenancy/tenantAccountingModels");
@@ -20,11 +21,6 @@ const {
 
 const inFlight = new Set();
 
-/*
- * Network and browser errors have no statusCode, so they are retryable.
- * Anything explicitly marked retryable:false (config errors, bad token,
- * render failures) is never retried.
- */
 const isRetryable = (e) =>
   e.retryable !== false && (e.retryable === true || e.statusCode === undefined);
 
@@ -46,7 +42,7 @@ const loadCreds = (settings) => {
 };
 
 /**
- * shareDocumentOnWhatsApp({ tenant, userId, docType, ref, phone?, force?, canRetry? })
+ * shareDocumentOnWhatsApp({ tenant, userId, docType, ref, phone?, force?, canRetry?, isAuto?, templateOverride? })
  */
 const shareDocumentOnWhatsApp = async ({
   tenant,
@@ -56,6 +52,8 @@ const shareDocumentOnWhatsApp = async ({
   phone,
   force = false,
   canRetry = false,
+  isAuto = false,
+  templateOverride = null,
 }) => {
   const def = getDocumentType(docType);
   const tenantId = tenant._id ?? tenant.id;
@@ -64,9 +62,22 @@ const shareDocumentOnWhatsApp = async ({
   const settings = await MessagingSettings.findOne({ tenantId })
     .select("+whatsapp.accessToken")
     .lean();
+
   if (settings?.mode !== "business") {
     throw httpError("Business API mode is off.", 409);
   }
+  if (settings?.whatsappEnabled === false) {
+    throw httpError("WhatsApp sending is turned off in Messaging Settings.", 409);
+  }
+
+  const rule = resolveModuleRule(settings, docType);
+  if (!rule.enabled) {
+    throw httpError(`WhatsApp is disabled for ${rule.label} in Messaging Settings.`, 409);
+  }
+  if (isAuto && !rule.autoSend) {
+    throw httpError(`Auto-send on WhatsApp is disabled for ${rule.label}.`, 409);
+  }
+
   const creds = loadCreds(settings);
 
   const doc = await def.load({ models, tenantId, ref });
@@ -74,8 +85,9 @@ const shareDocumentOnWhatsApp = async ({
   const number = def.number(doc);
 
   const lockKey = `${tenantId}:${docType}:${number}`;
-  if (inFlight.has(lockKey))
+  if (inFlight.has(lockKey)) {
     throw httpError("This document is already being sent.", 409);
+  }
   inFlight.add(lockKey);
 
   const logBase = {
@@ -102,43 +114,45 @@ const shareDocumentOnWhatsApp = async ({
     }
 
     const rawPhone = phone || (await def.phone({ models, tenantId, doc }));
-    if (!rawPhone) throw httpError("Customer has no phone number saved.");
+    if (!rawPhone) throw httpError("Recipient has no phone number saved.");
     to = normalizePhone(rawPhone);
+
+    const desiredTemplateName =
+      templateOverride?.name || rule.templateName || def.whatsappTemplate;
 
     const template = await MessageTemplate.findOne({
       tenantId,
       channel: "whatsapp",
-      name: def.whatsappTemplate,
+      name: desiredTemplateName,
       isDeleted: false,
     }).lean();
 
     const values = def.variables(doc, tenant);
-    const keys = template?.variableKeys?.length
-      ? template.variableKeys
-      : def.defaultVariableKeys;
+    const keys =
+      templateOverride?.variableKeys?.length
+        ? templateOverride.variableKeys
+        : template?.variableKeys?.length
+          ? template.variableKeys
+          : def.defaultVariableKeys;
 
-    const templateName = template?.name || def.whatsappTemplate;
-    const isDocHeaderTemplate = Boolean(
-      templateName.includes("pdf") ||
-      template?.hasDocumentHeader === true ||
-      template?.format === "DOCUMENT" ||
-      template?.header?.type === "document"
-    );
+    const templateName = templateOverride?.name || template?.name || desiredTemplateName;
+    const language = templateOverride?.language || rule.language || template?.language || "en";
 
-    const isImageHeaderTemplate = Boolean(
-      templateName === "sales_invoice_bill_truebill" ||
-      template?.hasImageHeader === true ||
-      template?.format === "IMAGE" ||
-      template?.header?.type === "image"
-    );
+    const configuredHeaderType =
+      templateOverride?.headerType ||
+      (template?.attachPdf || templateName.includes("pdf")
+        ? "document"
+        : template?.hasImageHeader || templateName === "sales_invoice_bill_truebill"
+          ? "image"
+          : rule.headerType || "image");
 
-    let header = undefined;
-    if (isDocHeaderTemplate) {
+    let header;
+    if (configuredHeaderType === "document") {
       const pdf = await renderDocumentPdf({ tenantId, docType, ref: number });
       const filename = def.filename(doc);
       const mediaId = await uploadMedia({ buffer: pdf, filename, creds });
       header = { type: "document", id: mediaId, filename };
-    } else if (isImageHeaderTemplate) {
+    } else if (configuredHeaderType === "image") {
       try {
         const imgBuffer = await renderDocumentImage({ tenantId, docType, ref: number });
         const mediaId = await uploadMedia({
@@ -157,7 +171,6 @@ const shareDocumentOnWhatsApp = async ({
       }
     }
 
-    // Dynamic URL button parameters (template "sales_invoice_bill_truebill" has 1 URL button "Open Full Invoice")
     let docToken = "";
     try {
       docToken = createDocToken({
@@ -169,16 +182,22 @@ const shareDocumentOnWhatsApp = async ({
     } catch {
       docToken = number;
     }
-    const urlButtonParams = [docToken];
+
+    const useUrlButton =
+      templateName === "sales_invoice_bill_truebill" ||
+      templateName.endsWith("_truebill") ||
+      templateOverride?.hasUrlButton === true ||
+      template?.hasUrlButton === true;
+    const urlButtonParams = useUrlButton ? [docToken] : [];
 
     let messageId;
-    let bodyVariables = keys.map((k) => values[k]);
+    const bodyVariables = keys.map((k) => values[k]);
 
     try {
       const sent = await sendTemplate({
         to,
         templateName,
-        language: template?.language || "en",
+        language,
         bodyVariables,
         header,
         urlButtonParams,
@@ -186,14 +205,11 @@ const shareDocumentOnWhatsApp = async ({
       });
       messageId = sent.messageId;
     } catch (sendErr) {
-      // Auto-recover if Meta reports parameter count mismatch (#132000)
+      // Auto-recover if Meta reports parameter count mismatch (#132000) or unexpected url button
       const details = sendErr?.meta?.error_data?.details || sendErr?.message || "";
       const match = details.match(/expected number of params \((\d+)\)/i);
       if (sendErr?.meta?.code === 132000 && match && match[1]) {
         const expectedCount = parseInt(match[1], 10);
-        console.warn(
-          `[share] Parameter mismatch for ${templateName}. Auto-adjusting from ${bodyVariables.length} to ${expectedCount}`,
-        );
         const adjusted = [...bodyVariables];
         while (adjusted.length < expectedCount) adjusted.push("-");
         if (adjusted.length > expectedCount) adjusted.length = expectedCount;
@@ -201,7 +217,7 @@ const shareDocumentOnWhatsApp = async ({
         const retrySent = await sendTemplate({
           to,
           templateName,
-          language: template?.language || "en",
+          language,
           bodyVariables: adjusted,
           header,
           urlButtonParams,
@@ -217,14 +233,14 @@ const shareDocumentOnWhatsApp = async ({
     await MessageLog.create({
       ...logBase,
       to,
+      templateName,
       status: "sent",
       providerMessageId: messageId,
-      costPaise: Math.round(rate * 100), // the webhook corrects this with real billing
+      costPaise: Math.round(rate * 100),
     });
 
-    return { messageId, to };
+    return { messageId, to, templateName };
   } catch (error) {
-    // 409 means "already sent / manual mode", which is not a failure
     const willRetry = canRetry && isRetryable(error);
     if (error.statusCode !== 409 && !willRetry) {
       await MessageLog.create({

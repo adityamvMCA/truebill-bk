@@ -1,5 +1,6 @@
 const { getReadyTenantConnection } = require("../../../tenancy/tenantConnectionManager");
 const noteService = require("./note.service");
+const { queueDocumentShare } = require("../../../services/documents/documentShare.service");
 
 const createNote = async (req, res, next) => {
   try {
@@ -17,6 +18,16 @@ const createNote = async (req, res, next) => {
           session,
         });
       });
+
+      if (note?.noteNumber) {
+        queueDocumentShare({
+          tenant: req.tenant,
+          userId: req.user.userId,
+          docType: "accountingNote",
+          ref: note.noteNumber,
+          isAuto: true,
+        });
+      }
 
       return res.status(201).json({
         success: true,

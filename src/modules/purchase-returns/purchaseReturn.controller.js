@@ -1,4 +1,5 @@
 const service = require("./purchaseReturn.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const createReturn = async (req, res, next) => {
   try {
@@ -8,6 +9,16 @@ const createReturn = async (req, res, next) => {
       ipAddress: req.ip,
       payload: req.validatedBody,
     });
+
+    if (!result.replayed && result?.purchaseReturn?.returnNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "purchaseReturn",
+        ref: result.purchaseReturn.returnNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(result.replayed ? 200 : 201).json({
       success: true,

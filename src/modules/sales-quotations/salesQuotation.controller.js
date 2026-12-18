@@ -1,4 +1,5 @@
 const salesQuotationService = require("./salesQuotation.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getRequestContext = (req) => ({
   tenant: req.tenant,
@@ -83,6 +84,16 @@ const issueQuotation = async (req, res, next) => {
       quotationId: getQuotationId(req),
       payload: req.body,
     });
+
+    if (quotation?.quotationNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesQuotation",
+        ref: quotation.quotationNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,

@@ -10,6 +10,7 @@ const { sendText } = require("../../services/whatsapp");
 const { normalizePhone } = require("../../services/whatsapp.service");
 const MessagingSettings = require("../../models/MessagingSettings");
 const { decrypt } = require("../../services/documents/secretBox");
+const { resolveModuleRule } = require("../../services/documents/whatsappModuleCatalog");
 
 const createError = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -271,6 +272,14 @@ const sendSingleReminder = async ({
           </div>`,
         });
       } else if (ch === "WHATSAPP") {
+        const msgSettings = await MessagingSettings.findOne({ tenantId }).lean();
+        if (msgSettings?.whatsappEnabled === false) {
+          throw new Error("WhatsApp is turned off in Messaging Settings");
+        }
+        const remRule = resolveModuleRule(msgSettings, "paymentReminder");
+        if (!remRule.enabled) {
+          throw new Error("WhatsApp payment reminders are disabled in Messaging Settings");
+        }
         await sendTenantWhatsAppText({ tenantId, to: recipient, text: bodyText });
       }
     } catch (err) {

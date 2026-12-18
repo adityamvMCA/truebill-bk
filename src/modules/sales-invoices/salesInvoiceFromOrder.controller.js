@@ -16,6 +16,7 @@ const createFromSalesOrder = async (req, res, next) => {
       userId: req.user.userId,
       docType: "invoice",
       ref: invoice.invoiceNumber,
+      isAuto: true,
     });
 
     return res.status(201).json({

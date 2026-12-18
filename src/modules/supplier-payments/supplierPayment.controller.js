@@ -1,6 +1,7 @@
 const supplierPaymentService = require(
   "./supplierPayment.service",
 );
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getContext = (req) => ({
   tenant: req.tenant,
@@ -15,6 +16,16 @@ const createSupplierPayment = async (req, res, next) => {
         ...getContext(req),
         payload: req.body,
       });
+
+    if (!result.replayed && result?.payment?.paymentNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "supplierPayment",
+        ref: result.payment.paymentNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(result.replayed ? 200 : 201).json({
       success: true,

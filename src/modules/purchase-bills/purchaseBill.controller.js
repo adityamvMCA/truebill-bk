@@ -1,4 +1,5 @@
 const purchaseBillService = require("./purchaseBill.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getRequestContext = (req) => ({
   tenant: req.tenant,
@@ -15,6 +16,16 @@ const createPurchaseBill = async (req, res, next) => {
       ...getRequestContext(req),
       payload: req.body,
     });
+
+    if (bill?.status === "POSTED" && bill?.billNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "purchaseBill",
+        ref: bill.billNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(201).json({
       success: true,
@@ -83,6 +94,16 @@ const postPurchaseBill = async (req, res, next) => {
       ...getRequestContext(req),
       billNumber: getBillNumber(req),
     });
+
+    if (bill?.billNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "purchaseBill",
+        ref: bill.billNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,

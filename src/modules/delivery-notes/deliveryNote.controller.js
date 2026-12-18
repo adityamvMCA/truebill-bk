@@ -1,4 +1,5 @@
 const deliveryNoteService = require("./deliveryNote.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 /* ==========================================
    REQUEST CONTEXT
@@ -115,6 +116,16 @@ const dispatchDeliveryNote = async (req, res, next) => {
 
       payload: req.validatedBody,
     });
+
+    if (deliveryNote?.deliveryNoteNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "delivery",
+        ref: deliveryNote.deliveryNoteNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,

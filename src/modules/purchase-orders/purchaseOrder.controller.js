@@ -1,4 +1,5 @@
 const service = require("./purchaseOrder.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getContext = (req) => ({
   tenant: req.tenant,
@@ -13,6 +14,16 @@ const writeHandler =
   async (req, res, next) => {
     try {
       const data = await service[method](getContext(req));
+
+      if (method === "createOrder" && data?.orderNumber) {
+        queueDocumentShare({
+          tenant: req.tenant,
+          userId: req.user.userId,
+          docType: "purchaseOrder",
+          ref: data.orderNumber,
+          isAuto: true,
+        });
+      }
 
       return res.status(statusCode).json({
         success: true,

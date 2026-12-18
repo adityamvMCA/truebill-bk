@@ -30,6 +30,7 @@ const createSalesOrder = async (
       userId: req.user.userId,
       docType: "salesOrder",
       ref: order.orderNumber,
+      isAuto: true,
     });
 
     return res.status(201).json({
@@ -255,6 +256,7 @@ const convertQuotationToSalesOrder = async (
       userId: req.user.userId,
       docType: "salesOrder",
       ref: order.orderNumber,
+      isAuto: true,
     });
 
     return res.status(201).json({

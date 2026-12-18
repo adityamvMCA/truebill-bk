@@ -1,4 +1,5 @@
 const customerReceiptService = require("./customerReceipt.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getContext = (req) => ({
   tenant: req.tenant,
@@ -12,6 +13,16 @@ const createCustomerReceipt = async (req, res, next) => {
       ...getContext(req),
       payload: req.body,
     });
+
+    if (!result.replayed && result?.receipt?.receiptNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "customerReceipt",
+        ref: result.receipt.receiptNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(result.replayed ? 200 : 201).json({
       success: true,

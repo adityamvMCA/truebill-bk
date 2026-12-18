@@ -1,4 +1,5 @@
 const service = require("./goodsReceipt.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const createReceipt = async (req, res, next) => {
   try {
@@ -8,6 +9,16 @@ const createReceipt = async (req, res, next) => {
       ipAddress: req.ip,
       payload: req.validatedBody,
     });
+
+    if (!result.replayed && result?.receipt?.receiptNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "goodsReceipt",
+        ref: result.receipt.receiptNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(result.replayed ? 200 : 201).json({
       success: true,

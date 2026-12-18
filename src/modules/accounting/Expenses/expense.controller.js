@@ -1,5 +1,6 @@
 const expenseService = require("./expense.service");
 const { isTenantAdmin } = require("./expense.access");
+const { queueDocumentShare } = require("../../../services/documents/documentShare.service");
 
 const handleError = (error, res, next) => {
   if (error?.statusCode) {
@@ -98,6 +99,16 @@ const approveExpense = async (req, res, next) => {
       expenseNumber: req.params.expenseNumber,
       ipAddress: req.ip,
     });
+
+    if (expense?.expenseNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "expense",
+        ref: expense.expenseNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,

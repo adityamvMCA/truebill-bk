@@ -5,7 +5,8 @@ module.exports = buildDocHandler({
   printKind: "purchaseBill",
   messageKind: "purchaseBill",
   permission: "purchaseBill.view",
-  whatsappTemplate: process.env.WHATSAPP_PURCHASE_BILL_TEMPLATE || "purchase_bill_truebill",
+  whatsappTemplate:
+    process.env.WHATSAPP_PURCHASE_BILL_TEMPLATE || "sales_invoice_bill_truebill",
   modelKey: "PurchaseBill",
   numberField: "billNumber",
   extraNumberFields: ["supplierInvoiceNumber"],

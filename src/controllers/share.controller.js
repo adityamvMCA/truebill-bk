@@ -13,6 +13,12 @@ const { buildInvoicePdf, buildSamplePdf } = require("../services/invoicePdf");
 const { renderDocumentPdf } = require("../services/documents/pdfRenderer.service");
 const { registry } = require("../services/documents/registry");
 const { enrichParty } = require("../services/documents/documentHelpers");
+const { shareDocumentOnWhatsApp } = require("../services/documents/documentShare.service");
+const {
+  WHATSAPP_MODULE_CATALOG,
+  buildAllModuleRules,
+  getDefaultTemplateName,
+} = require("../services/documents/whatsappModuleCatalog");
 
 const T = require("../services/templateRender");
 
@@ -484,6 +490,53 @@ exports.send = wrap(async (req, res) => {
 
   const settings = await getSettings(tenantId);
 
+  if (channel === "whatsapp" && settings.mode === "business") {
+    let customTemplateOverride = null;
+    if (templateId && templateId !== "default_sales_invoice_bill_truebill") {
+      if (!isObjectId(templateId)) throw fail(400, "Invalid template ID");
+      const customTpl = await MessageTemplate.findOne({
+        _id: templateId,
+        tenantId,
+        channel: "whatsapp",
+        isDeleted: false,
+      }).lean();
+      if (!customTpl) throw fail(404, "Template not found");
+      if (customTpl.status !== "APPROVED") {
+        throw fail(400, `Template is ${customTpl.status}. Only approved templates can be sent.`);
+      }
+      customTemplateOverride = {
+        name: customTpl.name,
+        language: customTpl.language || "en",
+        variableKeys: customTpl.variableKeys || [],
+        headerType: customTpl.attachPdf || customTpl.name?.includes("pdf") ? "document" : "image",
+        hasUrlButton: customTpl.name === "sales_invoice_bill_truebill",
+      };
+    }
+
+    const waResult = await shareDocumentOnWhatsApp({
+      tenant: req.tenant,
+      userId,
+      docType: resolvedDocType,
+      ref: resolvedRef,
+      phone: String(to).trim(),
+      force: true,
+      isAuto: false,
+      templateOverride: customTemplateOverride,
+    });
+
+    return res.json({
+      success: true,
+      message: "WhatsApp message accepted by provider",
+      data: {
+        status: "sent",
+        providerMessageId: waResult.messageId,
+        invoiceId: invoice._id,
+        invoiceNumber: resolvedRef,
+        attachment: true,
+      },
+    });
+  }
+
   /* ---------- TEMPLATE ---------- */
 
   let template = null;
@@ -911,14 +964,23 @@ exports.logs = wrap(async (req, res) => {
 exports.getSettings = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
   const settings = await getSettings(tenantId);
+  const obj = typeof settings.toObject === "function" ? settings.toObject() : settings;
 
-  return res.json({ success: true, data: settings });
+  return res.json({
+    success: true,
+    data: {
+      ...obj,
+      whatsappEnabled: obj?.whatsappEnabled !== false,
+      moduleRules: buildAllModuleRules(obj),
+      catalog: WHATSAPP_MODULE_CATALOG,
+    },
+  });
 });
 
 exports.saveSettings = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
 
-  const { mode, provider, businessNumber, rates } = req.body || {};
+  const { mode, provider, businessNumber, rates, whatsappEnabled, moduleRules } = req.body || {};
 
   const settings = await getSettings(tenantId);
 
@@ -938,13 +1000,43 @@ exports.saveSettings = wrap(async (req, res) => {
     settings.businessNumber = businessNumber;
   }
 
+  if (whatsappEnabled !== undefined) {
+    settings.whatsappEnabled = Boolean(whatsappEnabled);
+  }
+
   if (rates !== undefined) {
     settings.rates = rates;
   }
 
+  if (moduleRules && typeof moduleRules === "object") {
+    if (!settings.moduleRules) settings.moduleRules = new Map();
+    for (const item of WHATSAPP_MODULE_CATALOG) {
+      const incoming = moduleRules[item.key];
+      if (!incoming || typeof incoming !== "object") continue;
+      settings.moduleRules.set(item.key, {
+        enabled: incoming.enabled !== false,
+        autoSend: Boolean(incoming.autoSend),
+        templateName: String(incoming.templateName || "").trim() || getDefaultTemplateName(),
+        headerType: ["image", "document", "none"].includes(incoming.headerType)
+          ? incoming.headerType
+          : "image",
+        language: String(incoming.language || "").trim() || "en",
+      });
+    }
+  }
+
   await settings.save();
 
-  return res.json({ success: true, data: settings });
+  const obj = typeof settings.toObject === "function" ? settings.toObject() : settings;
+  return res.json({
+    success: true,
+    data: {
+      ...obj,
+      whatsappEnabled: obj?.whatsappEnabled !== false,
+      moduleRules: buildAllModuleRules(obj),
+      catalog: WHATSAPP_MODULE_CATALOG,
+    },
+  });
 });
 
 /* ================================================================
@@ -974,32 +1066,33 @@ exports.listTemplates = wrap(async (req, res) => {
   const hasSalesInvoiceTemplate = data.some(
     (t) =>
       t.channel === "whatsapp" &&
-      t.kind === "invoice" &&
-      (t.name === defaultSalesInvoiceTemplateName || t.status === "APPROVED"),
+      t.name === defaultSalesInvoiceTemplateName,
   );
 
   if (
     !hasSalesInvoiceTemplate &&
-    (!req.query.channel || req.query.channel === "whatsapp") &&
-    (!req.query.kind || req.query.kind === "invoice")
+    (!req.query.channel || req.query.channel === "whatsapp")
   ) {
+    const requestedKind = req.query.kind || "invoice";
     data.unshift({
       _id: "default_sales_invoice_bill_truebill",
-      label: "Sales Invoice (sales_invoice_bill_truebill)",
+      label: "TrueBill Standard Visual Template (sales_invoice_bill_truebill)",
       name: defaultSalesInvoiceTemplateName,
       channel: "whatsapp",
-      kind: "invoice",
+      kind: requestedKind,
       language: "en",
       category: "UTILITY",
       status: "APPROVED",
-      attachPdf: true,
-      body: "Hello {{customerName}}, your sales invoice {{invoiceNumber}} for {{totalAmount}} from {{companyName}} is ready. View online: {{viewUrl}}",
+      attachPdf: false,
+      hasImageHeader: true,
+      hasUrlButton: true,
+      body: "Hi {{customerName}},\nDetails of your Sale Invoice from {{invoiceNumber}}:\nInvoice Amount: ₹{{amountNumber}}\nThank you for doing business with us,\n{{companyName}}\nContact: {{contact}}\nThank you.",
       variableKeys: [
         "customerName",
         "invoiceNumber",
-        "totalAmount",
+        "amountNumber",
         "companyName",
-        "viewUrl",
+        "contact",
       ],
     });
   }

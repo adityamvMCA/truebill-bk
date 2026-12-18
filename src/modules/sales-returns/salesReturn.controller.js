@@ -1,4 +1,5 @@
 const salesReturnService = require("./salesReturn.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getRequestContext = (req) => ({
   tenant: req.tenant,
@@ -99,6 +100,16 @@ const postSalesReturn = async (req, res, next) => {
       ...getRequestContext(req),
       returnNumber: getReturnNumber(req),
     });
+
+    if (salesReturn?.returnNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesReturn",
+        ref: salesReturn.returnNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,
