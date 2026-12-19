@@ -7,7 +7,10 @@ const { getTenantAccountingModels } = require("../../tenancy/tenantAccountingMod
 const { getReadyTenantConnection } = require("../../tenancy/tenantConnectionManager");
 
 exports.data = async (req, res) => {
-  const parsed = verifyDocToken(req.params.token);
+  const cleanToken = String(req.params.token || "")
+    .replace(/^(?:\{\{\d+\}\}|%7B%7B\d+%7D%7D)+/i, "")
+    .trim();
+  const parsed = verifyDocToken(cleanToken);
   if (!parsed) return res.sendStatus(410);
 
   try {

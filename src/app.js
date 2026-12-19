@@ -22,6 +22,10 @@ const notificationPreferenceRoutes = require("./routes/notificationPreferenceRou
 const menuRoutes = require("./routes/menuRoutes");
 const appUpdateRoutes = require("./routes/appUpdateRoutes");
 const developerEmailRoutes = require("./routes/developerEmail.routes");
+const developerBackupRoutes = require("./routes/developerBackup.routes");
+const tenantBackupRoutes = require("./routes/tenantBackup.routes");
+const verifyToken = require("./middleware/authMiddleware");
+const { getPublicBackupStatus } = require("./services/backup/dbBackup.service");
 const accountingRoutes = require("./modules/accounting/accounting.routes");
 const productRoutes = require("./modules/products/product.routes");
 const stockMovementRoutes = require("./modules/stock-movements/stockMovement.routes");
@@ -281,6 +285,16 @@ app.use("/api/notification-preferences", notificationPreferenceRoutes);
 app.use("/api/menus", menuRoutes);
 app.use("/api/app-update", appUpdateRoutes);
 app.use("/api/developer/emails", developerEmailRoutes);
+app.use("/api/developer/backups", developerBackupRoutes);
+app.use("/api/tenant-backup", tenantBackupRoutes);
+app.get("/api/backup-status", verifyToken, async (req, res, next) => {
+  try {
+    const data = await getPublicBackupStatus();
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
 app.use("/api/accounting", accountingRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/barcodes", barcodeRoutes); // BARCODE: REST routes (this was missing -> 404)

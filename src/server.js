@@ -16,6 +16,10 @@ const {
   startDailyEveningStatsScheduler,
 } = require("./services/dailyEveningStatsScheduler");
 
+const {
+  startNightlyBackupScheduler,
+} = require("./services/backup/nightlyBackupScheduler");
+
 const PORT = process.env.PORT || 5001;
 
 (async () => {
@@ -27,6 +31,8 @@ const PORT = process.env.PORT || 5001;
     startSubscriptionEmailScheduler(12);
 
     startDailyEveningStatsScheduler();
+
+    startNightlyBackupScheduler();
 
     app.listen(PORT, () => {
       console.log(

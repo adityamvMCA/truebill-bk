@@ -923,6 +923,14 @@ const menus = [
         "settings.appearance",
         ROLES.ADMIN,
       ),
+      child(
+        "settings-db-backup",
+        "DB Backup & Restore",
+        "Database",
+        "/settings/db-backup",
+        "settings.company",
+        ROLES.ADMIN,
+      ),
     ],
   },
 ];

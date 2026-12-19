@@ -1,0 +1,32 @@
+name: Nightly Full MongoDB Backup to Backblaze B2
+
+on:
+  schedule:
+    # Runs daily at 2:00 AM IST (20:30 UTC)
+    - cron: "30 20 * * *"
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install MongoDB Database Tools & AWS CLI
+        run: |
+          wget -q https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2404-x86_64-100.10.0.deb
+          sudo dpkg -i mongodb-database-tools-ubuntu2404-x86_64-100.10.0.deb
+          sudo apt-get update -qq && sudo apt-get install -y -qq awscli
+
+      - name: Dump entire MongoDB cluster & upload to Backblaze B2
+        env:
+          BACKUP_MONGO_URI: ${{ secrets.BACKUP_MONGO_URI }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APP_KEY }}
+          AWS_DEFAULT_REGION: us-east-005
+        run: |
+          STAMP=$(date -u +"%Y-%m-%d_%H-%M-UTC")
+          FILE="truebill-full-${STAMP}.archive.gz"
+          mongodump --uri="$BACKUP_MONGO_URI" --archive="$FILE" --gzip
+          ls -lh "$FILE"
+          aws s3 cp "$FILE" "s3://TrustIQbackup/mongo-backups/${FILE}" \
+            --endpoint-url "https://s3.us-east-005.backblazeb2.com"
+          rm -f "$FILE"
