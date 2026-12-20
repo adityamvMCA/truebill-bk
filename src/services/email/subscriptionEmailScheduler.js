@@ -4,6 +4,7 @@ const Tenant = require("../../models/Tenant");
 const User = require("../../models/User");
 const EmailNotificationLog = require("../../models/EmailNotificationLog");
 const emailNotificationService = require("./emailNotificationService");
+const { getActiveAdminForTenant } = require("../../tenancy/tenantUserResolver");
 
 /**
  * TrustIQ Automated Subscription & Trial Lifecycle Email Service
@@ -46,12 +47,8 @@ async function processSubscriptionLifecycleEmails() {
         const diffMs = subEnd.getTime() - now.getTime();
         const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 
-        // Resolve admin user or fallback to tenant email
-        const adminUser = await User.findOne({
-          tenantId: tenant._id,
-          role: "admin",
-          isActive: true,
-        }).lean();
+        // Resolve admin user (respected tenant DB first, central fallback) or fallback to tenant email
+        const adminUser = await getActiveAdminForTenant(tenant);
 
         const recipientEmail = adminUser?.email || tenant.email;
         if (!recipientEmail) continue;
@@ -65,7 +62,11 @@ async function processSubscriptionLifecycleEmails() {
           year: "numeric",
         });
 
-        const appUrl = process.env.APP_URL || "https://app.trustiq.in";
+        const appUrl = (
+          process.env.FRONTEND_URL ||
+          process.env.APP_URL ||
+          "https://truebill.trustiqtech.com"
+        ).replace(/\/$/, "");
 
         // Check idempotency: avoid sending the same notice on the same day
         const wasSentToday = async (templateType) => {
@@ -88,7 +89,7 @@ async function processSubscriptionLifecycleEmails() {
                 daysLeft,
                 planName,
                 expiryDate: dateFormatted,
-                upgradeUrl: `${appUrl}/billing/upgrade`,
+                upgradeUrl: `${appUrl}/upgrade`,
               });
               summary.trialExpiringSoonDispatched++;
             } else {
@@ -120,7 +121,7 @@ async function processSubscriptionLifecycleEmails() {
                 planName,
                 renewalDate: dateFormatted,
                 renewalAmount: "Standard Renewal",
-                manageUrl: `${appUrl}/billing`,
+                manageUrl: `${appUrl}/billing/renew`,
               });
               summary.renewalReminderDispatched++;
             } else {

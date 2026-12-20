@@ -4,8 +4,15 @@ const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const Tenant = require("../models/Tenant");
 const otpService = require("../services/otpService");
+const {
+  findUserByIdAcrossDbs,
+  findUserForLoginAcrossDbs,
+} = require("../tenancy/tenantUserResolver");
 
-const { getRolePermissions } = require("../utils/permissions");
+const {
+  getRolePermissions,
+  getEffectiveUserPermissions,
+} = require("../utils/permissions");
 
 const {
   getEntitlements,
@@ -33,9 +40,8 @@ const publicUser = (user) => ({
   tenantId: user.tenantId,
   clientCode: user.clientCode,
   developerCode: user.developerCode,
-  permissions: user.permissions?.length
-    ? user.permissions
-    : getRolePermissions(user.role),
+  hasCustomPermissions: Boolean(user.hasCustomPermissions),
+  permissions: getEffectiveUserPermissions(user),
 });
 
 const getTenantForAuth = async (tenantId) => {
@@ -48,7 +54,8 @@ const getTenantForAuth = async (tenantId) => {
 
 const getAccessibleTenants = async (userId, userTenantId) => {
   try {
-    const user = await User.findById(userId).lean();
+    const resolved = await findUserByIdAcrossDbs(userId, userTenantId, { lean: true });
+    const user = resolved?.user;
     if (!user) return [];
 
     const isPlatform = ["developer", "support"].includes(user.platformRole);
@@ -136,7 +143,12 @@ const getAccessibleTenants = async (userId, userTenantId) => {
   }
 };
 
-const completeUserLogin = async (user, res, preferredTenantId = null) => {
+const completeUserLogin = async (
+  user,
+  res,
+  preferredTenantId = null,
+  UserModel = User,
+) => {
   if (!user.isActive) {
     return fail(res, 403, "User account is inactive");
   }
@@ -179,7 +191,8 @@ const completeUserLogin = async (user, res, preferredTenantId = null) => {
     },
   );
 
-  await User.updateOne(
+  const TargetUserModel = UserModel || User;
+  await TargetUserModel.updateOne(
     {
       _id: user._id,
     },
@@ -224,35 +237,8 @@ const login = async (req, res) => {
       return fail(res, 400, "Email/Username/Client Code and password are required");
     }
 
-    const lower = inputId.toLowerCase();
-    const queryConditions = [
-      { email: lower },
-      { username: lower },
-      { clientCode: inputId.toUpperCase() },
-    ];
-
-    const cleanDigits = inputId.replace(/\D/g, "");
-    if (cleanDigits.length >= 10) {
-      queryConditions.push({ phone: cleanDigits.slice(-10) });
-    }
-
-    // Check if input matches a tenant clientCode
-    let preferredTenantId = null;
-    const tenantByCode = await Tenant.findOne({
-      clientCode: inputId.toUpperCase(),
-      isActive: true,
-    }).lean();
-
-    if (tenantByCode) {
-      preferredTenantId = tenantByCode._id;
-      queryConditions.push({ tenantId: tenantByCode._id });
-      queryConditions.push({ primaryTenantId: tenantByCode._id });
-      queryConditions.push({ "tenants.tenantId": tenantByCode._id });
-    }
-
-    const user = await User.findOne({
-      $or: queryConditions,
-    }).select("+password");
+    const resolved = await findUserForLoginAcrossDbs(inputId);
+    const { user, UserModel, preferredTenantId } = resolved;
 
     const hash = user?.password || DUMMY_HASH;
 
@@ -262,7 +248,7 @@ const login = async (req, res) => {
       return fail(res, 401, "Invalid credentials");
     }
 
-    return completeUserLogin(user, res, preferredTenantId);
+    return completeUserLogin(user, res, preferredTenantId, UserModel);
   } catch (error) {
     console.error("Login error:", error);
 
@@ -298,13 +284,13 @@ const verifyOtpLogin = async (req, res) => {
       return fail(res, 400, "OTP code is required");
     }
 
-    const { valid, user } = await otpService.verifyOtp({ phone, otp, userId });
+    const { valid, user, UserModel } = await otpService.verifyOtp({ phone, otp, userId });
 
     if (!valid || !user) {
       return fail(res, 400, "Invalid verification request");
     }
 
-    return completeUserLogin(user, res);
+    return completeUserLogin(user, res, null, UserModel);
   } catch (error) {
     console.error("verifyOtpLogin error:", error);
     return fail(res, 400, error.message || "OTP verification failed");

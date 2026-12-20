@@ -1,6 +1,7 @@
 const express = require("express");
 const verifyToken = require("../../middleware/authMiddleware");
 const resolveTenant = require("../../middleware/tenantMiddleware");
+const requirePermission = require("../../middleware/permissionMiddleware");
 const MessagingSettings = require("../../models/MessagingSettings");
 const { encrypt } = require("../../services/documents/secretBox");
 const { callGraph, httpError } = require("../../services/whatsapp.service");
@@ -45,7 +46,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-router.put("/", async (req, res, next) => {
+router.put("/", requirePermission("share.settings.manage"), async (req, res, next) => {
   try {
     const b = req.body || {};
     const rates = {};

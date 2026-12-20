@@ -1,6 +1,6 @@
 const express = require("express");
 const verifyToken = require("../middleware/authMiddleware");
-const resolveTenant = require("../middleware/tenantMiddleware");
+const requirePermission = require("../middleware/permissionMiddleware");
 const {
   getMyBusinesses,
   createMyBusiness,
@@ -14,8 +14,8 @@ router.use(verifyToken);
 // List user's businesses
 router.get("/my-businesses", getMyBusinesses);
 
-// Create new business (with plan limit enforcement)
-router.post("/", createMyBusiness);
+// Create new business (Admin / Developer only)
+router.post("/", requirePermission.requireAdminOrPlatform, createMyBusiness);
 
 // Switch active business
 router.post("/switch", switchBusiness);

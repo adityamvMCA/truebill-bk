@@ -1,5 +1,6 @@
 const jwt = require("jsonwebtoken");
-const User = require("../models/User");
+const { findUserByIdAcrossDbs } = require("../tenancy/tenantUserResolver");
+const { getEffectiveUserPermissions } = require("../utils/permissions");
 
 const verifyToken = async (req, res, next) => {
   try {
@@ -57,7 +58,8 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
-    const user = await User.findById(userId);
+    const resolved = await findUserByIdAcrossDbs(userId, decoded.tenantId || null);
+    const user = resolved?.user;
 
     if (!user) {
       return res.status(401).json({
@@ -83,7 +85,8 @@ const verifyToken = async (req, res, next) => {
       tenantId: user.tenantId,
       clientCode: user.clientCode,
       developerCode: user.developerCode,
-      permissions: user.permissions || [],
+      hasCustomPermissions: Boolean(user.hasCustomPermissions),
+      permissions: getEffectiveUserPermissions(user),
     };
 
     next();

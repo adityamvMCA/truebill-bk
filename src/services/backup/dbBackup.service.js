@@ -7,6 +7,8 @@ const BackupConfig = require("../../models/BackupConfig");
 const DatabaseBackupLog = require("../../models/DatabaseBackupLog");
 const Tenant = require("../../models/Tenant");
 const secretBox = require("../documents/secretBox");
+const { decryptTenantSecret } = require("../../utils/tenantSecretCrypto");
+const { getEffectiveTenantDatabaseName } = require("../../tenancy/tenantConnectionManager");
 const b2 = require("./b2S3Client");
 
 const SYSTEM_DBS = new Set(["admin", "local", "config"]);
@@ -314,6 +316,76 @@ const cleanupExpiredBackups = async (cfg) => {
   return deleted;
 };
 
+const dumpDatabaseToMap = async (mongoClient, dbName) => {
+  const db = mongoClient.db(dbName);
+  const colInfos = await db.listCollections({}, { nameOnly: true }).toArray();
+  const collectionsMap = {};
+  let collectionsCount = 0;
+  let documentsCount = 0;
+
+  for (const colInfo of colInfos) {
+    const collName = colInfo.name;
+    if (!collName || collName.startsWith("system.")) continue;
+
+    const coll = db.collection(collName);
+    const docs = await coll.find({}).toArray();
+    let indexes = [];
+    try {
+      indexes = await coll.indexes();
+    } catch {
+      indexes = [];
+    }
+
+    collectionsMap[collName] = {
+      indexes: indexes.filter((idx) => idx.name !== "_id_"),
+      documents: docs,
+    };
+    collectionsCount += 1;
+    documentsCount += docs.length;
+  }
+
+  return { collectionsMap, collectionsCount, documentsCount };
+};
+
+const openTenantBackupTarget = async (tenant) => {
+  const defaultClient = mongoose.connection.getClient();
+  const targetDbName = getEffectiveTenantDatabaseName(tenant);
+
+  if (tenant?.databaseTarget === "EXTERNAL_ATLAS") {
+    let encrypted = tenant.externalMongoUriEncrypted;
+    if (!encrypted && tenant?._id) {
+      const fresh = await Tenant.findById(tenant._id)
+        .select("+externalMongoUriEncrypted")
+        .lean();
+      encrypted = fresh?.externalMongoUriEncrypted || "";
+    }
+    if (!encrypted) {
+      throw new Error(
+        `External Atlas URI is missing for tenant ${tenant?.clientCode || tenant?._id}`,
+      );
+    }
+
+    const plainUri = decryptTenantSecret(encrypted);
+    const extConn = mongoose.createConnection(plainUri, {
+      dbName: targetDbName,
+      maxPoolSize: 3,
+      serverSelectionTimeoutMS: 12000,
+    });
+    await extConn.asPromise();
+    return {
+      client: extConn.getClient(),
+      dbName: targetDbName,
+      close: () => extConn.close().catch(() => {}),
+    };
+  }
+
+  return {
+    client: defaultClient,
+    dbName: targetDbName,
+    close: async () => {},
+  };
+};
+
 const runFullBackup = async ({
   backupType = "MANUAL",
   triggeredBy = "developer",
@@ -371,29 +443,45 @@ const runFullBackup = async ({
     let documentsCount = 0;
 
     for (const dbName of targetDbNames) {
-      const db = client.db(dbName);
-      const colInfos = await db.listCollections({}, { nameOnly: true }).toArray();
-      databasesDump[dbName] = {};
+      const dumped = await dumpDatabaseToMap(client, dbName);
+      databasesDump[dbName] = dumped.collectionsMap;
+      collectionsCount += dumped.collectionsCount;
+      documentsCount += dumped.documentsCount;
+    }
 
-      for (const colInfo of colInfos) {
-        const collName = colInfo.name;
-        if (!collName || collName.startsWith("system.")) continue;
+    // Also back up any READY tenants hosted on external MongoDB Atlas clusters
+    const externalTenants = await Tenant.find({
+      databaseTarget: "EXTERNAL_ATLAS",
+      storageMode: "DEDICATED",
+      provisioningStatus: "READY",
+      isActive: true,
+    })
+      .select("+externalMongoUriEncrypted")
+      .lean();
 
-        const coll = db.collection(collName);
-        const docs = await coll.find({}).toArray();
-        let indexes = [];
-        try {
-          indexes = await coll.indexes();
-        } catch {
-          indexes = [];
-        }
-
-        databasesDump[dbName][collName] = {
-          indexes: indexes.filter((idx) => idx.name !== "_id_"),
-          documents: docs,
-        };
-        collectionsCount += 1;
-        documentsCount += docs.length;
+    const externalTenantBackups = [];
+    for (const extTenant of externalTenants) {
+      const target = await openTenantBackupTarget(extTenant);
+      try {
+        const dumped = await dumpDatabaseToMap(target.client, target.dbName);
+        const dumpKey = Object.prototype.hasOwnProperty.call(
+          databasesDump,
+          target.dbName,
+        )
+          ? `${target.dbName}__${extTenant.clientCode}`
+          : target.dbName;
+        databasesDump[dumpKey] = dumped.collectionsMap;
+        targetDbNames.push(dumpKey);
+        collectionsCount += dumped.collectionsCount;
+        documentsCount += dumped.documentsCount;
+        externalTenantBackups.push({
+          clientCode: extTenant.clientCode,
+          databaseName: target.dbName,
+          dumpKey,
+          host: extTenant.externalMongoHost || "",
+        });
+      } finally {
+        await target.close();
       }
     }
 
@@ -404,6 +492,7 @@ const runFullBackup = async ({
       databasesCount: targetDbNames.length,
       collectionsCount,
       documentsCount,
+      externalTenantBackups,
       databases: databasesDump,
     };
 
@@ -461,7 +550,7 @@ const runFullBackup = async ({
 
 const listTenantsForBackup = async () =>
   Tenant.find({ isDeleted: { $ne: true } })
-    .select("_id clientCode businessName storageMode databaseName status")
+    .select("_id clientCode businessName storageMode databaseTarget externalMongoHost databaseName externalDatabaseName status")
     .sort({ clientCode: 1 })
     .lean();
 
@@ -476,7 +565,9 @@ const runTenantBackup = async ({
     throw err;
   }
 
-  const tenant = await Tenant.findOne({ clientCode: cleanCode }).lean();
+  const tenant = await Tenant.findOne({ clientCode: cleanCode })
+    .select("+externalMongoUriEncrypted")
+    .lean();
   if (!tenant) {
     const err = new Error(`Tenant "${cleanCode}" not found`);
     err.statusCode = 404;
@@ -546,28 +637,15 @@ const runTenantBackup = async ({
     documentsCount += tenantDocs.length + userDocs.length;
 
     if (tenant.storageMode === "DEDICATED" && tenant.databaseName) {
-      const tDb = client.db(tenant.databaseName);
-      const colInfos = await tDb.listCollections({}, { nameOnly: true }).toArray();
-      databasesDump[tenant.databaseName] = {};
-      targetDbNames.push(tenant.databaseName);
-
-      for (const colInfo of colInfos) {
-        const collName = colInfo.name;
-        if (!collName || collName.startsWith("system.")) continue;
-        const coll = tDb.collection(collName);
-        const docs = await coll.find({}).toArray();
-        let indexes = [];
-        try {
-          indexes = await coll.indexes();
-        } catch {
-          indexes = [];
-        }
-        databasesDump[tenant.databaseName][collName] = {
-          indexes: indexes.filter((idx) => idx.name !== "_id_"),
-          documents: docs,
-        };
-        collectionsCount += 1;
-        documentsCount += docs.length;
+      const target = await openTenantBackupTarget(tenant);
+      try {
+        const dumped = await dumpDatabaseToMap(target.client, target.dbName);
+        databasesDump[target.dbName] = dumped.collectionsMap;
+        targetDbNames.push(target.dbName);
+        collectionsCount += dumped.collectionsCount;
+        documentsCount += dumped.documentsCount;
+      } finally {
+        await target.close();
       }
     } else {
       // Shared storage: dump tenantId-scoped collections in main DB
@@ -643,7 +721,9 @@ const runTenantBackup = async ({
 };
 
 const findTenantInBackupOrLive = async (backup, cleanCode) => {
-  const liveTenant = await Tenant.findOne({ clientCode: cleanCode }).lean();
+  const liveTenant = await Tenant.findOne({ clientCode: cleanCode })
+    .select("+externalMongoUriEncrypted")
+    .lean();
   if (liveTenant) return liveTenant;
 
   for (const [, cols] of Object.entries(backup?.databases || {})) {
@@ -841,30 +921,57 @@ const restoreFromBuffer = async ({
         }
       }
 
-      // Dedicated tenant database restore (all collections inside trustiq_tenant_trd001)
-      const dedicatedDbName = targetTenant.databaseName;
-      if (dedicatedDbName && backup.databases[dedicatedDbName]) {
-        const tDb = client.db(dedicatedDbName);
-        restoredDbNames.push(dedicatedDbName);
+      // Dedicated tenant database restore (Primary OR External Atlas cluster)
+      const extBackupMeta = Array.isArray(backup.externalTenantBackups)
+        ? backup.externalTenantBackups.find(
+            (item) => String(item?.clientCode || "").toUpperCase() === cleanTenantCode,
+          )
+        : null;
+      const effectiveDbName =
+        targetTenant.storageMode === "DEDICATED" && targetTenant.databaseName
+          ? getEffectiveTenantDatabaseName(targetTenant)
+          : targetTenant.databaseName;
+      const backupDbKey =
+        (extBackupMeta?.dumpKey && backup.databases[extBackupMeta.dumpKey]
+          ? extBackupMeta.dumpKey
+          : null) ||
+        (effectiveDbName && backup.databases[effectiveDbName]
+          ? effectiveDbName
+          : null) ||
+        (targetTenant.databaseName && backup.databases[targetTenant.databaseName]
+          ? targetTenant.databaseName
+          : null);
 
-        for (const [collName, collData] of Object.entries(backup.databases[dedicatedDbName])) {
-          if (!collName || collName.startsWith("system.")) continue;
-          const docs = Array.isArray(collData?.documents)
-            ? collData.documents
-            : Array.isArray(collData)
-              ? collData
-              : [];
-          const indexes = Array.isArray(collData?.indexes) ? collData.indexes : [];
+      if (backupDbKey && backup.databases[backupDbKey]) {
+        const target =
+          targetTenant.storageMode === "DEDICATED"
+            ? await openTenantBackupTarget(targetTenant)
+            : { client, dbName: effectiveDbName, close: async () => {} };
+        try {
+          const tDb = target.client.db(target.dbName);
+          restoredDbNames.push(target.dbName);
 
-          await restoreCollectionDocs({
-            coll: tDb.collection(collName),
-            docs,
-            indexes,
-            dropExisting,
-            isProtected: PROTECTED_RESTORE_COLLECTIONS.has(collName),
-          });
-          collectionsCount += 1;
-          documentsCount += docs.length;
+          for (const [collName, collData] of Object.entries(backup.databases[backupDbKey])) {
+            if (!collName || collName.startsWith("system.")) continue;
+            const docs = Array.isArray(collData?.documents)
+              ? collData.documents
+              : Array.isArray(collData)
+                ? collData
+                : [];
+            const indexes = Array.isArray(collData?.indexes) ? collData.indexes : [];
+
+            await restoreCollectionDocs({
+              coll: tDb.collection(collName),
+              docs,
+              indexes,
+              dropExisting,
+              isProtected: PROTECTED_RESTORE_COLLECTIONS.has(collName),
+            });
+            collectionsCount += 1;
+            documentsCount += docs.length;
+          }
+        } finally {
+          await target.close();
         }
       }
     } else {
@@ -874,33 +981,67 @@ const restoreFromBuffer = async ({
           ? new Set(targetDatabases)
           : null;
 
-      for (const [dbName, collectionsMap] of Object.entries(backup.databases)) {
+      const externalBackupMetaMap = new Map(
+        (Array.isArray(backup.externalTenantBackups) ? backup.externalTenantBackups : [])
+          .filter((item) => item?.dumpKey)
+          .map((item) => [item.dumpKey, item]),
+      );
+
+      // Restore primary cluster DBs first so Tenant registry docs exist before external DBs restore
+      const dbEntries = Object.entries(backup.databases).sort(([a], [b]) => {
+        const aExt = externalBackupMetaMap.has(a) ? 1 : 0;
+        const bExt = externalBackupMetaMap.has(b) ? 1 : 0;
+        return aExt - bExt;
+      });
+
+      for (const [dbName, collectionsMap] of dbEntries) {
         if (!dbName || SYSTEM_DBS.has(dbName)) continue;
         if (allowedDbs && !allowedDbs.has(dbName)) continue;
         if (!collectionsMap || typeof collectionsMap !== "object") continue;
 
-        const db = client.db(dbName);
-        restoredDbNames.push(dbName);
+        const extMeta = externalBackupMetaMap.get(dbName);
+        let targetClient = client;
+        let targetDbName = dbName;
+        let closeTarget = async () => {};
 
-        for (const [collName, collData] of Object.entries(collectionsMap)) {
-          if (!collName || collName.startsWith("system.")) continue;
+        if (extMeta?.clientCode) {
+          const extTenant = await Tenant.findOne({ clientCode: extMeta.clientCode })
+            .select("+externalMongoUriEncrypted")
+            .lean();
+          if (extTenant?.databaseTarget === "EXTERNAL_ATLAS") {
+            const target = await openTenantBackupTarget(extTenant);
+            targetClient = target.client;
+            targetDbName = target.dbName;
+            closeTarget = target.close;
+          }
+        }
 
-          const docs = Array.isArray(collData?.documents)
-            ? collData.documents
-            : Array.isArray(collData)
-              ? collData
-              : [];
-          const indexes = Array.isArray(collData?.indexes) ? collData.indexes : [];
+        try {
+          const db = targetClient.db(targetDbName);
+          restoredDbNames.push(targetDbName);
 
-          await restoreCollectionDocs({
-            coll: db.collection(collName),
-            docs,
-            indexes,
-            dropExisting,
-            isProtected: PROTECTED_RESTORE_COLLECTIONS.has(collName),
-          });
-          collectionsCount += 1;
-          documentsCount += docs.length;
+          for (const [collName, collData] of Object.entries(collectionsMap)) {
+            if (!collName || collName.startsWith("system.")) continue;
+
+            const docs = Array.isArray(collData?.documents)
+              ? collData.documents
+              : Array.isArray(collData)
+                ? collData
+                : [];
+            const indexes = Array.isArray(collData?.indexes) ? collData.indexes : [];
+
+            await restoreCollectionDocs({
+              coll: db.collection(collName),
+              docs,
+              indexes,
+              dropExisting,
+              isProtected: PROTECTED_RESTORE_COLLECTIONS.has(collName),
+            });
+            collectionsCount += 1;
+            documentsCount += docs.length;
+          }
+        } finally {
+          await closeTarget();
         }
       }
     }

@@ -7,6 +7,7 @@ const { getNextSequence } = require("../src/utils/sequenceGenerator");
 (async () => {
   try {
     await connectDB();
+    await User.createIndexes();
     const name = process.env.DEVELOPER_NAME || "TrustIQ Developer",
       email = (
         process.env.DEVELOPER_EMAIL || "developer@trustiq.com"

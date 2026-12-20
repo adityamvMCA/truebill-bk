@@ -1,6 +1,7 @@
 const express = require("express");
 const verifyToken = require("../../middleware/authMiddleware");
 const resolveTenant = require("../../middleware/tenantMiddleware");
+const requirePermission = require("../../middleware/permissionMiddleware");
 const MessagingSettings = require("../../models/MessagingSettings");
 
 const router = express.Router();
@@ -37,7 +38,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-router.put("/:kind", async (req, res, next) => {
+router.put("/:kind", requirePermission("settings.templates.manage"), async (req, res, next) => {
   try {
     const { kind } = req.params;
     const templateId = String(req.body?.templateId || "").trim().slice(0, 50);

@@ -13,9 +13,33 @@ const {
 const {
   provisionTenantDatabase,
 } = require("../tenancy/provisionTenantDatabase");
+const {
+  testExternalMongoConnection,
+} = require("../tenancy/tenantConnectionManager");
+const {
+  syncTenantExternalClusterRegistry,
+} = require("../tenancy/externalClusterSync");
+const {
+  getTenantUserModelForTenant,
+  isEmailTakenAcrossSystem,
+  findTenantUserRecord,
+  getTenantUsersCombined,
+  countTenantUsersCombined,
+} = require("../tenancy/tenantUserResolver");
+const {
+  encryptTenantSecret,
+  validateMongoConnectionUri,
+  redactMongoHost,
+  sanitizeTenant,
+} = require("../utils/tenantSecretCrypto");
 const { getNextSequence } = require("../utils/sequenceGenerator");
 
-const { getRolePermissions } = require("../utils/permissions");
+const {
+  getRolePermissions,
+  getEffectiveUserPermissions,
+} = require("../utils/permissions");
+const { MODULES } = require("../config/accessModel");
+const { ROLE_PERMISSIONS } = require("../config/constants");
 
 const { PLANS: SUBSCRIPTION_PLANS } = require("../config/subscriptionPlans");
 const emailNotificationService = require("../services/email/emailNotificationService");
@@ -187,10 +211,21 @@ const toPublicUser = (user) => ({
   platformRole: user.platformRole,
   tenantId: user.tenantId,
   clientCode: user.clientCode,
+  permissions: getEffectiveUserPermissions(user),
+  hasCustomPermissions: Boolean(user.hasCustomPermissions),
   isActive: user.isActive !== false,
   createdAt: user.createdAt,
   updatedAt: user.updatedAt,
 });
+
+const getTenantRoleDefinitions = async (req, res) => {
+  return res.json({
+    success: true,
+    roles: ALLOWED_ROLES,
+    defaultPermissionsByRole: ROLE_PERMISSIONS,
+    modules: MODULES,
+  });
+};
 
 const getTenants = async (req, res) => {
   try {
@@ -248,36 +283,16 @@ const getTenants = async (req, res) => {
       Tenant.countDocuments(filter),
     ]);
 
-    const tenantIds = tenants.map((tenant) => tenant._id);
-
-    const userCounts = tenantIds.length
-      ? await User.aggregate([
-          {
-            $match: {
-              tenantId: {
-                $in: tenantIds,
-              },
-              platformRole: "tenant",
-              isActive: true,
-            },
-          },
-          {
-            $group: {
-              _id: "$tenantId",
-              count: {
-                $sum: 1,
-              },
-            },
-          },
-        ])
-      : [];
-
-    const userCountMap = new Map(
-      userCounts.map((item) => [String(item._id), item.count]),
+    const userCountEntries = await Promise.all(
+      tenants.map(async (tenant) => [
+        String(tenant._id),
+        await countTenantUsersCombined(tenant, { isActive: true }).catch(() => 0),
+      ]),
     );
+    const userCountMap = new Map(userCountEntries);
 
     const result = tenants.map((tenant) => ({
-      ...tenant,
+      ...sanitizeTenant(tenant),
       userCount: userCountMap.get(String(tenant._id)) || 0,
     }));
 
@@ -322,16 +337,12 @@ const getTenantById = async (req, res) => {
       });
     }
 
-    const userCount = await User.countDocuments({
-      tenantId: tenant._id,
-      platformRole: "tenant",
-      isActive: true,
-    });
+    const userCount = await countTenantUsersCombined(tenant, { isActive: true }).catch(() => 0);
 
     return res.json({
       success: true,
       tenant: {
-        ...tenant,
+        ...sanitizeTenant(tenant),
         userCount,
       },
     });
@@ -591,6 +602,67 @@ const getTenantById = async (req, res) => {
 //   }
 // };
 
+const testExternalDatabaseConnection = async (req, res) => {
+  try {
+    if (process.env.TENANT_DATABASES_ENABLED !== "true") {
+      return res.status(503).json({
+        success: false,
+        message: "Dedicated tenant databases are not enabled",
+      });
+    }
+
+    const { externalMongoUri, externalDatabaseName } = req.body || {};
+
+    let validatedUri;
+    try {
+      validatedUri = validateMongoConnectionUri(externalMongoUri);
+    } catch (validationError) {
+      return res.status(400).json({
+        success: false,
+        message: validationError.message,
+      });
+    }
+
+    const cleanDbName =
+      typeof externalDatabaseName === "string" && externalDatabaseName.trim()
+        ? externalDatabaseName.trim()
+        : "";
+
+    const result = await testExternalMongoConnection({
+      uri: validatedUri,
+      dbName: cleanDbName,
+    });
+
+    if (!result.isReplicaSet) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Connected, but MongoDB Replica Set was not detected. Multi-document accounting transactions require MongoDB Atlas or a Replica Set.",
+        data: result,
+      });
+    }
+
+    if (cleanDbName && result.existingCollectionCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Target database "${cleanDbName}" already contains ${result.existingCollectionCount} collection(s). Leave Custom Database Name empty to auto-create a fresh isolated database.`,
+        data: result,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Connected to MongoDB Atlas cluster (${result.host})${result.replicaSet ? ` [${result.replicaSet}]` : ""}`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: `Could not connect to MongoDB Atlas: ${error?.message || "Connection failed"}`,
+    });
+  }
+};
+
 const createTenant = async (req, res) => {
   let createdTenantId = null;
   let createdAdminId = null;
@@ -620,7 +692,35 @@ const createTenant = async (req, res) => {
       adminName,
       adminEmail,
       adminPassword,
+      databaseTarget,
+      externalMongoUri,
+      externalDatabaseName,
     } = req.body || {};
+
+    const resolvedDatabaseTarget = String(databaseTarget || "PRIMARY")
+      .trim()
+      .toUpperCase();
+
+    if (!["PRIMARY", "EXTERNAL_ATLAS"].includes(resolvedDatabaseTarget)) {
+      return res.status(400).json({
+        success: false,
+        message: "databaseTarget must be PRIMARY or EXTERNAL_ATLAS",
+      });
+    }
+
+    const cleanExternalDbName =
+      resolvedDatabaseTarget === "EXTERNAL_ATLAS" &&
+      typeof externalDatabaseName === "string" &&
+      externalDatabaseName.trim()
+        ? externalDatabaseName.trim()
+        : "";
+
+    if (["admin", "config", "local"].includes(cleanExternalDbName.toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: "External database name cannot be admin, config, or local",
+      });
+    }
 
     if (
       typeof businessName !== "string" ||
@@ -767,9 +867,7 @@ const createTenant = async (req, res) => {
       });
     }
 
-    const existingAdmin = await User.exists({
-      email: normalizedAdminEmail,
-    });
+    const existingAdmin = await isEmailTakenAcrossSystem(normalizedAdminEmail);
 
     if (existingAdmin) {
       return res.status(409).json({
@@ -789,6 +887,52 @@ const createTenant = async (req, res) => {
           message: "Business email already exists",
         });
       }
+    }
+
+    let externalMongoUriEncrypted = "";
+    let externalMongoHost = "";
+
+    if (resolvedDatabaseTarget === "EXTERNAL_ATLAS") {
+      let validatedUri;
+      try {
+        validatedUri = validateMongoConnectionUri(externalMongoUri);
+      } catch (uriErr) {
+        return res.status(400).json({
+          success: false,
+          message: uriErr.message,
+        });
+      }
+
+      let testResult;
+      try {
+        testResult = await testExternalMongoConnection({
+          uri: validatedUri,
+          dbName: cleanExternalDbName,
+        });
+      } catch (connErr) {
+        return res.status(400).json({
+          success: false,
+          message: `Could not connect to External MongoDB Atlas: ${connErr?.message || "Connection failed"}`,
+        });
+      }
+
+      if (!testResult.isReplicaSet) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "External MongoDB server must be a Replica Set (MongoDB Atlas) for accounting transactions.",
+        });
+      }
+
+      if (cleanExternalDbName && testResult.existingCollectionCount > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Target database "${cleanExternalDbName}" is not empty on the external cluster. Choose an empty DB name or leave it blank.`,
+        });
+      }
+
+      externalMongoUriEncrypted = encryptTenantSecret(validatedUri);
+      externalMongoHost = testResult.host || redactMongoHost(validatedUri);
     }
 
     const clientCode = await getNextSequence(
@@ -849,42 +993,13 @@ const createTenant = async (req, res) => {
               databaseKey,
               databaseName,
               storageMode: "DEDICATED",
+              databaseTarget: resolvedDatabaseTarget,
+              externalMongoUriEncrypted,
+              externalMongoHost,
+              externalDatabaseName: cleanExternalDbName,
               provisioningStatus: "PROVISIONING",
               databaseSchemaVersion: 0,
               provisionedAt: null,
-            },
-          ],
-          {
-            session: mainSession,
-            ordered: true,
-          },
-        );
-
-        await User.create(
-          [
-            {
-              _id: adminId,
-              name: adminName.trim(),
-              email: normalizedAdminEmail,
-              password: hashedPassword,
-              platformRole: "tenant",
-              role: "admin",
-              tenantId,
-              primaryTenantId: tenantId,
-              clientCode,
-              tenants: [
-                {
-                  tenantId,
-                  role: "admin",
-                  isDefault: true,
-                  joinedAt: new Date(),
-                },
-              ],
-              permissions:
-                getRolePermissions("admin"),
-
-              // Activated only after provisioning succeeds.
-              isActive: false,
             },
           ],
           {
@@ -901,7 +1016,7 @@ const createTenant = async (req, res) => {
     createdAdminId = adminId;
 
     const provisioningTenant =
-      await Tenant.findById(tenantId);
+      await Tenant.findById(tenantId).select("+externalMongoUriEncrypted");
 
     if (!provisioningTenant) {
       throw new Error(
@@ -914,8 +1029,36 @@ const createTenant = async (req, res) => {
       userId: createdBy,
     });
 
+    // Create the tenant's admin user ONLY inside the tenant's respected database (`trustiq_tenant_<key>.users`)
+    const TenantUser = await getTenantUserModelForTenant(provisioningTenant);
+    if (!TenantUser) {
+      throw new Error("Could not resolve tenant database user collection");
+    }
+
+    const createdTenantAdmin = await TenantUser.create({
+      _id: adminId,
+      name: adminName.trim(),
+      email: normalizedAdminEmail,
+      password: hashedPassword,
+      platformRole: "tenant",
+      role: "admin",
+      tenantId,
+      primaryTenantId: tenantId,
+      clientCode,
+      tenants: [
+        {
+          tenantId,
+          role: "admin",
+          isDefault: true,
+          joinedAt: new Date(),
+        },
+      ],
+      permissions: getRolePermissions("admin"),
+      isActive: true,
+    });
+
     let readyTenant;
-    let activeAdmin;
+    let activeAdmin = toPublicUser(createdTenantAdmin);
 
     const activationSession =
       await mongoose.connection.startSession();
@@ -935,20 +1078,6 @@ const createTenant = async (req, res) => {
           );
         }
 
-        const admin = await User.findOne({
-          _id: adminId,
-          tenantId,
-          platformRole: "tenant",
-          role: "admin",
-          isActive: false,
-        }).session(activationSession);
-
-        if (!admin) {
-          throw new Error(
-            "Pending tenant administrator was not found",
-          );
-        }
-
         tenant.databaseSchemaVersion =
           provisioned.databaseSchemaVersion;
 
@@ -959,22 +1088,31 @@ const createTenant = async (req, res) => {
           session: activationSession,
         });
 
-        admin.isActive = true;
-
-        await admin.save({
-          session: activationSession,
-        });
-
-        readyTenant = tenant.toObject();
-        activeAdmin = toPublicUser(admin);
+        readyTenant = sanitizeTenant(tenant);
       });
     } finally {
       await activationSession.endSession();
     }
 
+    if (readyTenant.databaseTarget === "EXTERNAL_ATLAS") {
+      try {
+        await syncTenantExternalClusterRegistry(readyTenant._id);
+      } catch (syncErr) {
+        console.warn(
+          `[ExternalClusterSync] Registry mirror warning for ${readyTenant.clientCode}:`,
+          syncErr?.message || syncErr,
+        );
+      }
+    }
+
     // Automatically dispatch welcome email & trial notification (non-blocking)
     try {
-      const loginUrl = process.env.APP_URL ? `${process.env.APP_URL}/login` : "https://app.trustiq.in/login";
+      const appBaseUrl = (
+        process.env.FRONTEND_URL ||
+        process.env.APP_URL ||
+        "https://truebill.trustiqtech.com"
+      ).replace(/\/$/, "");
+      const loginUrl = `${appBaseUrl}/login`;
       emailNotificationService
         .sendWelcomeEmail(activeAdmin.email, {
           userName: activeAdmin.name,
@@ -1225,10 +1363,16 @@ const updateTenant = async (req, res) => {
 
     await tenant.save();
 
+    if (tenant.databaseTarget === "EXTERNAL_ATLAS") {
+      syncTenantExternalClusterRegistry(tenant._id).catch((syncErr) =>
+        console.warn("[ExternalClusterSync] Update tenant sync warning:", syncErr?.message || syncErr),
+      );
+    }
+
     return res.json({
       success: true,
       message: "Company settings updated successfully",
-      tenant,
+      tenant: sanitizeTenant(tenant),
     });
   } catch (error) {
     if (error.code === 11000) {
@@ -1258,10 +1402,12 @@ const getTenantUsers = async (req, res) => {
       });
     }
 
-    const tenant = await Tenant.exists({
+    const tenant = await Tenant.findOne({
       _id: tenantId,
       isActive: true,
-    });
+    })
+      .select("+externalMongoUriEncrypted")
+      .lean();
 
     if (!tenant) {
       return res.status(404).json({
@@ -1270,18 +1416,7 @@ const getTenantUsers = async (req, res) => {
       });
     }
 
-    const users = await User.find({
-      tenantId,
-      platformRole: "tenant",
-    })
-      .select(
-        "-password -refreshTokens -resetPasswordToken -resetPasswordExpires",
-      )
-      .sort({
-        isActive: -1,
-        name: 1,
-      })
-      .lean();
+    const users = await getTenantUsersCombined(tenant);
 
     return res.json({
       success: true,
@@ -1310,6 +1445,7 @@ const createTenantUser = async (req, res) => {
       designation,
       notes,
       permissions,
+      hasCustomPermissions,
     } = req.body;
 
     if (!validateTenantId(tenantId)) {
@@ -1365,7 +1501,7 @@ const createTenantUser = async (req, res) => {
     const tenant = await Tenant.findOne({
       _id: tenantId,
       isActive: true,
-    });
+    }).select("+externalMongoUriEncrypted");
 
     if (!tenant) {
       return res.status(404).json({
@@ -1381,9 +1517,14 @@ const createTenantUser = async (req, res) => {
       });
     }
 
-    const activeUserCount = await User.countDocuments({
-      tenantId: tenant._id,
-      platformRole: "tenant",
+    if (await isEmailTakenAcrossSystem(normalizedEmail)) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already exists",
+      });
+    }
+
+    const activeUserCount = await countTenantUsersCombined(tenant, {
       isActive: true,
     });
 
@@ -1404,7 +1545,22 @@ const createTenantUser = async (req, res) => {
       });
     }
 
-    const user = await User.create({
+    // Create user inside the tenant's own respected database when DEDICATED
+    const TenantUser = await getTenantUserModelForTenant(tenant);
+    const TargetUserModel = TenantUser || User;
+
+    const resolvedPermissions =
+      normalizedRole === "admin"
+        ? getRolePermissions("admin")
+        : Array.isArray(permissions)
+          ? [...new Set(permissions.map((p) => String(p || "").trim()).filter(Boolean))]
+          : getRolePermissions(normalizedRole);
+
+    const isCustomPerm =
+      normalizedRole !== "admin" &&
+      (hasCustomPermissions === true || Array.isArray(permissions));
+
+    const user = await TargetUserModel.create({
       name: name.trim(),
       email: normalizedEmail,
       phone: normalizedPhone || undefined,
@@ -1415,9 +1571,8 @@ const createTenantUser = async (req, res) => {
       notes: normalizeOptionalText(notes),
       tenantId: tenant._id,
       clientCode: tenant.clientCode,
-      permissions: Array.isArray(permissions)
-        ? permissions
-        : getRolePermissions(normalizedRole),
+      permissions: resolvedPermissions,
+      hasCustomPermissions: isCustomPerm,
       isActive: true,
     });
 
@@ -1425,7 +1580,12 @@ const createTenantUser = async (req, res) => {
 
     // Automatically dispatch welcome email to newly created tenant user (non-blocking)
     try {
-      const loginUrl = process.env.APP_URL ? `${process.env.APP_URL}/login` : "https://app.trustiq.in/login";
+      const appBaseUrl = (
+        process.env.FRONTEND_URL ||
+        process.env.APP_URL ||
+        "https://truebill.trustiqtech.com"
+      ).replace(/\/$/, "");
+      const loginUrl = `${appBaseUrl}/login`;
       emailNotificationService
         .sendWelcomeEmail(publicUser.email, {
           userName: publicUser.name,
@@ -1475,6 +1635,7 @@ const updateTenantUser = async (req, res) => {
       notes,
       password,
       permissions,
+      hasCustomPermissions,
     } = req.body;
 
     if (!validateTenantId(tenantId)) {
@@ -1491,18 +1652,25 @@ const updateTenantUser = async (req, res) => {
       });
     }
 
-    const user = await User.findOne({
-      _id: userId,
-      tenantId,
-      platformRole: "tenant",
-    });
+    const tenant = await Tenant.findOne({ _id: tenantId, isActive: true }).select(
+      "+externalMongoUriEncrypted",
+    );
+    if (!tenant) {
+      return res.status(404).json({
+        success: false,
+        message: "Tenant not found",
+      });
+    }
 
-    if (!user) {
+    const userRecord = await findTenantUserRecord(tenant, userId);
+
+    if (!userRecord?.user) {
       return res.status(404).json({
         success: false,
         message: "User not found",
       });
     }
+    const { user, inTenantDb } = userRecord;
 
     if (name !== undefined && !String(name).trim()) {
       return res.status(400).json({
@@ -1518,6 +1686,13 @@ const updateTenantUser = async (req, res) => {
         return res.status(400).json({
           success: false,
           message: "Invalid email",
+        });
+      }
+
+      if (normalizedEmail !== user.email && (await isEmailTakenAcrossSystem(normalizedEmail, user._id))) {
+        return res.status(409).json({
+          success: false,
+          message: "Email already exists",
         });
       }
 
@@ -1553,7 +1728,13 @@ const updateTenantUser = async (req, res) => {
 
       user.role = normalizedRole;
 
-      user.permissions = getRolePermissions(normalizedRole);
+      if (normalizedRole === "admin") {
+        user.permissions = getRolePermissions("admin");
+        user.hasCustomPermissions = false;
+      } else if (!Array.isArray(permissions)) {
+        user.permissions = getRolePermissions(normalizedRole);
+        user.hasCustomPermissions = false;
+      }
     }
 
     if (designation !== undefined) {
@@ -1564,8 +1745,18 @@ const updateTenantUser = async (req, res) => {
       user.notes = normalizeOptionalText(notes);
     }
 
-    if (Array.isArray(permissions)) {
-      user.permissions = permissions;
+    if (String(user.role || "").toLowerCase() === "admin") {
+      user.permissions = getRolePermissions("admin");
+      user.hasCustomPermissions = false;
+    } else if (Array.isArray(permissions)) {
+      user.permissions = [
+        ...new Set(permissions.map((p) => String(p || "").trim()).filter(Boolean)),
+      ];
+      user.hasCustomPermissions =
+        hasCustomPermissions !== undefined ? Boolean(hasCustomPermissions) : true;
+    } else if (hasCustomPermissions === false) {
+      user.permissions = getRolePermissions(user.role);
+      user.hasCustomPermissions = false;
     }
 
     if (password) {
@@ -1580,6 +1771,12 @@ const updateTenantUser = async (req, res) => {
     }
 
     await user.save();
+
+    if (!inTenantDb && tenant.databaseTarget === "EXTERNAL_ATLAS") {
+      syncTenantExternalClusterRegistry(tenantId).catch((syncErr) =>
+        console.warn("[ExternalClusterSync] Update user sync warning:", syncErr?.message || syncErr),
+      );
+    }
 
     return res.json({
       success: true,
@@ -1630,28 +1827,31 @@ const updateTenantUserStatus = async (req, res) => {
       });
     }
 
-    const user = await User.findOne({
-      _id: userId,
-      tenantId,
-      platformRole: "tenant",
-    });
+    const tenant = await Tenant.findOne({ _id: tenantId, isActive: true }).select(
+      "+externalMongoUriEncrypted",
+    );
+    if (!tenant) {
+      return res.status(404).json({
+        success: false,
+        message: "Tenant not found",
+      });
+    }
 
-    if (!user) {
+    const userRecord = await findTenantUserRecord(tenant, userId);
+
+    if (!userRecord?.user) {
       return res.status(404).json({
         success: false,
         message: "User not found",
       });
     }
+    const { user, inTenantDb } = userRecord;
 
     if (user.role === "admin" && isActive === false) {
-      const otherActiveAdmins = await User.countDocuments({
-        tenantId,
-        platformRole: "tenant",
+      const otherActiveAdmins = await countTenantUsersCombined(tenant, {
         role: "admin",
         isActive: true,
-        _id: {
-          $ne: user._id,
-        },
+        excludeUserId: user._id,
       });
 
       if (otherActiveAdmins === 0) {
@@ -1665,6 +1865,12 @@ const updateTenantUserStatus = async (req, res) => {
     user.isActive = isActive;
 
     await user.save();
+
+    if (!inTenantDb && tenant.databaseTarget === "EXTERNAL_ATLAS") {
+      syncTenantExternalClusterRegistry(tenantId).catch((syncErr) =>
+        console.warn("[ExternalClusterSync] User status sync warning:", syncErr?.message || syncErr),
+      );
+    }
 
     return res.json({
       success: true,
@@ -1683,12 +1889,49 @@ const updateTenantUserStatus = async (req, res) => {
   }
 };
 
+const syncExternalRegistry = async (req, res) => {
+  try {
+    const { tenantId } = req.params;
+
+    if (!validateTenantId(tenantId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid tenant id",
+      });
+    }
+
+    const result = await syncTenantExternalClusterRegistry(tenantId);
+    if (result?.skipped) {
+      return res.status(400).json({
+        success: false,
+        message: result.reason || "External sync skipped",
+        data: result,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Synced ${result.menusCount} menus and ${result.usersCount} users (dev + admin/staff) to ${result.databaseName} on external Atlas cluster`,
+      data: result,
+    });
+  } catch (error) {
+    console.error("Sync external registry error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to sync external cluster registry",
+    });
+  }
+};
+
 module.exports = {
   getTenants,
   getTenantById,
+  testExternalDatabaseConnection,
+  syncExternalRegistry,
   createTenant,
   updateTenant,
   getTenantUsers,
+  getTenantRoleDefinitions,
   createTenantUser,
   updateTenantUser,
   updateTenantUserStatus,

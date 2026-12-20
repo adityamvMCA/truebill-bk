@@ -19,7 +19,11 @@ const connectDB = async () => {
 
   mongoose.set("strictQuery", true);
 
-  const connection = await mongoose.connect(uri);
+  const dedicatedTenants = process.env.TENANT_DATABASES_ENABLED === "true";
+  const connection = await mongoose.connect(
+    uri,
+    dedicatedTenants ? { autoCreate: false, autoIndex: false } : {},
+  );
 
   console.log(
     `MongoDB Connected: ${connection.connection.host}`,

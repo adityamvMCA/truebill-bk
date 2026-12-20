@@ -74,10 +74,11 @@ const MODULES = {
         "cancel",
         "delete",
       ),
-      ...p("salesInvoice", "view", "create", "update", "post", "delete"),
+      ...p("salesInvoice", "view", "create", "update", "post", "delete", "ewayBill"),
       ...p("salesReturn", "view", "create", "update", "delete", "post"),
       ...p("transporter", "view", "create", "update", "delete"),
       ...p("customerReceipt", "view", "create", "post"),
+      ...p("priceList", "view", "manage"),
     ],
   },
 
@@ -120,8 +121,8 @@ const MODULES = {
       ),
       ...p("supplierQuotation", "view", "create", "update", "cancel", "delete"),
       ...p("quotationComparison", "view"),
-      ...p("purchaseOrder", "view", "create", "update", "cancel"),
-      ...p("goodsReceipt", "view", "create"),
+      ...p("purchaseOrder", "view", "create", "update", "cancel", "createDirect"),
+      ...p("goodsReceipt", "view", "create", "createDirect"),
       ...p("purchaseBill", "view", "create", "update", "post", "delete"),
       ...p("purchaseReturn", "view", "create", "post"),
       ...p("supplierPayment", "view", "create", "post"),
@@ -154,8 +155,10 @@ const MODULES = {
         "create",
         "update",
         "initialize",
+        "setup",
         "enableMultiWarehouse",
       ),
+      "warehouseStock.view",
       ...p("stockTransfer", "view", "create"),
       "stock-movement.view",
       "stock-adjustment.create",
@@ -180,9 +183,14 @@ const MODULES = {
     permissions: [
       ...p("ledger", "view", "create", "update", "delete"),
       ...p("ledgerGroup", "view", "create"),
+      "auditTrail.view",
+      "profitLoss.view",
       "customerOutstanding.view",
       "supplierOutstanding.view",
-      // NEW - confirm these names against your backend (see auditPermissions.js)
+      ...p("paymentReminder", "view", "manage"),
+      ...p("budget", "view", "manage"),
+      ...p("cheque", "view", "manage"),
+      ...p("yearClosing", "view", "close"),
       ...p("note", "view", "create"),
       ...p("tds", "view", "deduct", "manage"),
     ],
@@ -194,6 +202,8 @@ const MODULES = {
       ...p("taxConfiguration", "view", "update"),
       "gstSummary.view",
       "gstrReports.view",
+      "gst.gstrReports",
+      "gst.gstrReports.export",
     ],
   },
 
@@ -221,7 +231,7 @@ const MODULES = {
     ],
     // NEW - confirm these names against your backend
     permissions: [
-      ...p("expense", "view", "create", "update", "approve", "delete"),
+      ...p("expense", "view", "create", "update", "approve", "cancel", "delete"),
     ],
   },
 
@@ -237,7 +247,7 @@ const MODULES = {
 
   hr: {
     features: ["hr.employees", "hr.attendance", "hr.leave", "hr.payroll"],
-    permissions: [],
+    permissions: [...p("hr", "view", "manage")],
   },
 
   assets: {
@@ -247,7 +257,7 @@ const MODULES = {
       "assets.depreciation",
       "assets.reports",
     ],
-    permissions: [],
+    permissions: [...p("fixedAsset", "view", "manage")],
   },
 
   crm: {
@@ -283,7 +293,14 @@ const MODULES = {
       "settings.appearance",
       "settings.notifications",
     ],
-    permissions: [],
+    permissions: [
+      "settings.company.manage",
+      "settings.users.manage",
+      "settings.roles.manage",
+      "settings.templates.manage",
+      "branch.view",
+      "branch.manage",
+    ],
   },
 };
 

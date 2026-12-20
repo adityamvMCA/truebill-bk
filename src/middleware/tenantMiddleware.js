@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Tenant = require("../models/Tenant");
-const User = require("../models/User");
+const { ensureTenantConnection } = require("../tenancy/tenantConnectionManager");
+const { findUserByIdAcrossDbs } = require("../tenancy/tenantUserResolver");
 
 const resolveTenant = async (req, res, next) => {
   try {
@@ -29,7 +30,12 @@ const resolveTenant = async (req, res, next) => {
         if (candidate) {
           const userId = req.user.userId || req.user._id || req.user.id;
           const isOwner = String(candidate.createdBy) === String(userId);
-          const dbUser = await User.findById(userId).select("tenants role primaryTenantId").lean();
+          const resolvedUser = await findUserByIdAcrossDbs(
+            userId,
+            req.user.tenantId || headerTenantId,
+            { select: "tenants role primaryTenantId", lean: true },
+          );
+          const dbUser = resolvedUser?.user;
           const isMember = Array.isArray(dbUser?.tenants) && dbUser.tenants.some((t) => String(t.tenantId) === String(headerTenantId));
           const isParentAdmin = dbUser?.role === "admin" && candidate.parentTenantId && String(candidate.parentTenantId) === String(dbUser?.primaryTenantId);
 
@@ -57,6 +63,8 @@ const resolveTenant = async (req, res, next) => {
         .status(403)
         .json({ success: false, message: `Tenant is ${tenant.status}` });
     }
+
+    await ensureTenantConnection(tenant);
 
     req.tenant = tenant;
     req.tenantId = tenant._id;

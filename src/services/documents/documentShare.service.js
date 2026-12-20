@@ -17,6 +17,7 @@ const {
 } = require("../../tenancy/tenantAccountingModels");
 const {
   getReadyTenantConnection,
+  ensureTenantConnection,
 } = require("../../tenancy/tenantConnectionManager");
 
 const inFlight = new Set();
@@ -57,6 +58,7 @@ const shareDocumentOnWhatsApp = async ({
 }) => {
   const def = getDocumentType(docType);
   const tenantId = tenant._id ?? tenant.id;
+  await ensureTenantConnection(tenant);
   const models = getTenantAccountingModels(getReadyTenantConnection(tenant));
 
   const settings = await MessagingSettings.findOne({ tenantId })

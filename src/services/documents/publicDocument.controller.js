@@ -4,7 +4,7 @@ const { verifyDocToken } = require("./documentToken");
 const { getDocumentType } = require("./registry");
 const { companyFrom } = require("./company");
 const { getTenantAccountingModels } = require("../../tenancy/tenantAccountingModels");
-const { getReadyTenantConnection } = require("../../tenancy/tenantConnectionManager");
+const { getReadyTenantConnection, ensureTenantConnection } = require("../../tenancy/tenantConnectionManager");
 
 exports.data = async (req, res) => {
   const cleanToken = String(req.params.token || "")
@@ -19,6 +19,7 @@ exports.data = async (req, res) => {
     const tenant = await Tenant.findById(parsed.tenantId);
     if (!tenant) return res.sendStatus(404);
 
+    await ensureTenantConnection(tenant);
     const models = getTenantAccountingModels(getReadyTenantConnection(tenant));
 
     const [document, settings, taxConfig] = await Promise.all([

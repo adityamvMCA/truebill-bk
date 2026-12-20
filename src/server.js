@@ -5,6 +5,10 @@ const app = require("./app");
 const connectDB = require("./config/db");
 
 const {
+  ensureCentralIndexes,
+} = require("./config/ensureCentralIndexes");
+
+const {
   initializeFirebaseAdminSafe,
 } = require("./config/firebaseAdmin");
 
@@ -20,11 +24,31 @@ const {
   startNightlyBackupScheduler,
 } = require("./services/backup/nightlyBackupScheduler");
 
+const {
+  warmAllExternalTenantConnections,
+} = require("./tenancy/tenantConnectionManager");
+
+const {
+  syncAllExternalClustersRegistry,
+} = require("./tenancy/externalClusterSync");
+
 const PORT = process.env.PORT || 5001;
 
 (async () => {
   try {
     await connectDB();
+
+    if (process.env.TENANT_DATABASES_ENABLED === "true") {
+      await ensureCentralIndexes();
+    }
+
+    await warmAllExternalTenantConnections().catch((err) =>
+      console.warn("[TenantExternalDB] Startup warm-up warning:", err?.message || err),
+    );
+
+    syncAllExternalClustersRegistry().catch((err) =>
+      console.warn("[ExternalClusterSync] Startup sync warning:", err?.message || err),
+    );
 
     initializeFirebaseAdminSafe();
 

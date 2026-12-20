@@ -249,6 +249,38 @@ const schema = new mongoose.Schema(
       default: "LEGACY",
     },
 
+    /*
+      PRIMARY:
+      Isolated database (trustiq_tenant_<key>) on the main Atlas cluster.
+
+      EXTERNAL_ATLAS:
+      Isolated database hosted on a separate MongoDB Atlas cluster URI.
+    */
+    databaseTarget: {
+      type: String,
+      enum: ["PRIMARY", "EXTERNAL_ATLAS"],
+      default: "PRIMARY",
+      index: true,
+    },
+
+    externalMongoUriEncrypted: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
+    externalMongoHost: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    externalDatabaseName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     provisioningStatus: {
       type: String,
 
@@ -413,6 +445,35 @@ schema.pre("validate", function () {
       "provisioningStatus",
       "READY requires a provisioning date and schema version",
     );
+  }
+
+  if (this.databaseTarget === "EXTERNAL_ATLAS") {
+    if (this.storageMode !== "DEDICATED") {
+      this.invalidate(
+        "storageMode",
+        "External MongoDB Atlas target requires DEDICATED storageMode",
+      );
+    }
+
+    if (!this.externalMongoHost || !String(this.externalMongoHost).trim()) {
+      this.invalidate(
+        "externalMongoHost",
+        "External MongoDB Atlas cluster host is required",
+      );
+    }
+
+    if (
+      (this.isNew ||
+        this.isModified("databaseTarget") ||
+        this.isModified("externalMongoUriEncrypted")) &&
+      (!this.externalMongoUriEncrypted ||
+        !String(this.externalMongoUriEncrypted).trim())
+    ) {
+      this.invalidate(
+        "externalMongoUriEncrypted",
+        "External MongoDB Atlas connection URI is required",
+      );
+    }
   }
 });
 

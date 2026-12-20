@@ -3,9 +3,12 @@ const express = require("express");
 const {
   getTenants,
   getTenantById,
+  testExternalDatabaseConnection,
+  syncExternalRegistry,
   createTenant,
   updateTenant,
   getTenantUsers,
+  getTenantRoleDefinitions,
   createTenantUser,
   updateTenantUser,
   updateTenantUserStatus,
@@ -29,6 +32,10 @@ router.use(verifyToken);
 
 router.get("/", platformOnly, getTenants);
 
+router.post("/test-external-db", platformOnly, testExternalDatabaseConnection);
+
+router.post("/:tenantId/sync-external-registry", platformOnly, syncExternalRegistry);
+
 router.post("/", platformOnly, createTenant);
 
 /*
@@ -43,6 +50,8 @@ router.get("/:tenantId", tenantAdminScope, getTenantById);
 router.put("/:tenantId", tenantAdminScope, updateTenant);
 
 router.get("/:tenantId/users", tenantAdminScope, getTenantUsers);
+
+router.get("/:tenantId/role-definitions", tenantAdminScope, getTenantRoleDefinitions);
 
 router.post("/:tenantId/users", tenantAdminScope, createTenantUser);
 

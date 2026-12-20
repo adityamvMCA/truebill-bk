@@ -8,6 +8,7 @@ const { getNextSequence } = require("../utils/sequenceGenerator");
 const { getTenantDatabaseName } = require("../tenancy/tenantDatabaseNames");
 const { provisionTenantDatabase } = require("../tenancy/provisionTenantDatabase");
 const { getEntitlements } = require("../services/entitlements");
+const { findUserByIdAcrossDbs } = require("../tenancy/tenantUserResolver");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -64,7 +65,12 @@ const getMyBusinesses = async (req, res) => {
     const userId = req.user.userId || req.user._id || req.user.id;
     const isPlatform = ["developer", "support"].includes(req.user.platformRole);
 
-    const dbUser = await User.findById(userId).lean();
+    const resolvedBusinessesUser = await findUserByIdAcrossDbs(
+      userId,
+      req.user.tenantId || req.tenantId,
+      { lean: true },
+    );
+    const dbUser = resolvedBusinessesUser?.user;
     if (!dbUser) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
@@ -251,7 +257,13 @@ const createMyBusiness = async (req, res) => {
 
     // 1. Plan Limit Check: Count businesses created or owned by this user
     let userTenantIds = new Set();
-    const dbUser = await User.findById(userId).lean();
+    const resolvedCreator = await findUserByIdAcrossDbs(
+      userId,
+      req.user.tenantId || req.tenantId,
+      { lean: true },
+    );
+    const dbUser = resolvedCreator?.user;
+    const CreatorUserModel = resolvedCreator?.UserModel || User;
     if (dbUser?.tenantId) userTenantIds.add(String(dbUser.tenantId));
     if (Array.isArray(dbUser?.tenants)) {
       dbUser.tenants.forEach((t) => {
@@ -317,7 +329,9 @@ const createMyBusiness = async (req, res) => {
         ? String(currentT.parentTenantId)
         : String(currentT?._id || "");
     }
-    const mainTenant = await Tenant.findById(rootTenantId).lean();
+    const mainTenant = await Tenant.findById(rootTenantId)
+      .select("+externalMongoUriEncrypted")
+      .lean();
     if (!mainTenant) {
       return res.status(404).json({ success: false, message: "Main company not found" });
     }
@@ -361,6 +375,22 @@ const createMyBusiness = async (req, res) => {
       databaseKey,
       databaseName,
       storageMode: dedicatedEnabled ? "DEDICATED" : "LEGACY",
+      databaseTarget:
+        dedicatedEnabled &&
+        mainTenant.databaseTarget === "EXTERNAL_ATLAS" &&
+        mainTenant.externalMongoUriEncrypted
+          ? "EXTERNAL_ATLAS"
+          : "PRIMARY",
+      externalMongoUriEncrypted:
+        dedicatedEnabled &&
+        mainTenant.databaseTarget === "EXTERNAL_ATLAS" &&
+        mainTenant.externalMongoUriEncrypted
+          ? mainTenant.externalMongoUriEncrypted
+          : "",
+      externalMongoHost:
+        dedicatedEnabled && mainTenant.databaseTarget === "EXTERNAL_ATLAS"
+          ? mainTenant.externalMongoHost || ""
+          : "",
       provisioningStatus: dedicatedEnabled ? "PROVISIONING" : "LEGACY",
     });
 
@@ -384,7 +414,7 @@ const createMyBusiness = async (req, res) => {
     }
 
     // Link both main company and new subcompany to the user
-    await User.updateOne(
+    await CreatorUserModel.updateOne(
       { _id: userId },
       {
         $set: {
@@ -484,7 +514,13 @@ const switchBusiness = async (req, res) => {
 
     // Verify user authorization for this tenant
     const isPlatform = ["developer", "support"].includes(req.user.platformRole);
-    const dbUser = await User.findById(userId).lean();
+    const resolvedSwitchUser = await findUserByIdAcrossDbs(
+      userId,
+      req.user.tenantId || req.tenantId,
+      { lean: true },
+    );
+    const dbUser = resolvedSwitchUser?.user;
+    const SwitchUserModel = resolvedSwitchUser?.UserModel || User;
     if (!dbUser) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
@@ -528,7 +564,7 @@ const switchBusiness = async (req, res) => {
     }
 
     // Update user active tenant
-    await User.updateOne({ _id: userId }, { $set: { tenantId: tenant._id } });
+    await SwitchUserModel.updateOne({ _id: userId }, { $set: { tenantId: tenant._id } });
 
     // Issue refreshed token
     const token = jwt.sign(

@@ -5,6 +5,12 @@
  * Very light color palette, clean subtle borders, soft badges, zero GIFs.
  */
 
+const APP_BASE_URL = (
+  process.env.FRONTEND_URL ||
+  process.env.APP_URL ||
+  "https://truebill.trustiqtech.com"
+).replace(/\/$/, "");
+
 const THEMES = {
   primary: {
     primaryColor: "#2563eb",
@@ -237,7 +243,7 @@ const TEMPLATES = {
       planName: "Enterprise Tier",
       trialDays: 14,
       expiresOn: "06 Dec 2026",
-      loginUrl: "https://app.trustiq.in/login",
+      loginUrl: `${APP_BASE_URL}/login`,
     },
     render: (data = {}) => {
       const {
@@ -246,7 +252,7 @@ const TEMPLATES = {
         planName = "Enterprise Trial",
         trialDays = 14,
         expiresOn = "14 days from today",
-        loginUrl = "https://app.trustiq.in/login",
+        loginUrl = `${APP_BASE_URL}/login`,
       } = data;
 
       const subject = `Welcome to TrustIQ ERP! Your ${trialDays}-Day Free Trial has started`;
@@ -285,7 +291,7 @@ const TEMPLATES = {
       daysLeft: 3,
       planName: "Enterprise Tier",
       expiryDate: "25 Nov 2026",
-      upgradeUrl: "https://app.trustiq.in/billing/upgrade",
+      upgradeUrl: `${APP_BASE_URL}/upgrade`,
     },
     render: (data = {}) => {
       const {
@@ -293,7 +299,7 @@ const TEMPLATES = {
         daysLeft = 3,
         planName = "Enterprise Tier",
         expiryDate = "in a few days",
-        upgradeUrl = "https://app.trustiq.in/billing/upgrade",
+        upgradeUrl = `${APP_BASE_URL}/upgrade`,
       } = data;
 
       const subject = `Notice: Your TrustIQ ERP trial expires in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}`;
@@ -329,14 +335,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       planName: "Enterprise Tier",
       expiredOn: "22 Nov 2026",
-      renewUrl: "https://app.trustiq.in/billing/renew",
+      renewUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
         userName = "Customer",
         planName = "Enterprise Plan",
         expiredOn = "Today",
-        renewUrl = "https://app.trustiq.in/billing/renew",
+        renewUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = "Your TrustIQ ERP Free Trial has Expired";
@@ -374,7 +380,7 @@ const TEMPLATES = {
       billingCycle: "Annual (12 Months)",
       amount: "₹14,999",
       nextRenewal: "22 Nov 2027",
-      manageUrl: "https://app.trustiq.in/billing",
+      manageUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
@@ -383,7 +389,7 @@ const TEMPLATES = {
         billingCycle = "Annual",
         amount = "₹14,999",
         nextRenewal = "Next Year",
-        manageUrl = "https://app.trustiq.in/billing",
+        manageUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = `Subscription Confirmed: Welcome to TrustIQ ${planName}!`;
@@ -421,7 +427,7 @@ const TEMPLATES = {
       paymentMethod: "UPI / Net Banking",
       amountPaid: "₹4,999.00",
       transactionDate: "22 Nov 2026, 12:30 PM",
-      downloadReceiptUrl: "https://app.trustiq.in/billing/receipt/REC-2026-9081",
+      downloadReceiptUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
@@ -430,7 +436,7 @@ const TEMPLATES = {
         paymentMethod = "Online Payment",
         amountPaid = "₹0.00",
         transactionDate = new Date().toLocaleString(),
-        downloadReceiptUrl = "https://app.trustiq.in/billing",
+        downloadReceiptUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = `Payment Received: ${amountPaid} (Receipt #${receiptNo})`;
@@ -467,7 +473,7 @@ const TEMPLATES = {
       amountDue: "₹4,999.00",
       failureReason: "Card declined by issuing bank (Insufficient funds)",
       nextRetryDate: "24 Nov 2026",
-      retryUrl: "https://app.trustiq.in/billing/retry",
+      retryUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
@@ -475,7 +481,7 @@ const TEMPLATES = {
         amountDue = "₹4,999.00",
         failureReason = "Transaction declined by payment gateway",
         nextRetryDate = "within 48 hours",
-        retryUrl = "https://app.trustiq.in/billing",
+        retryUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = `Urgent: Payment failed for your TrustIQ ERP subscription (${amountDue})`;
@@ -513,7 +519,7 @@ const TEMPLATES = {
       billingPeriod: "Nov 2026 - Nov 2027",
       totalAmount: "₹17,698.82 (incl. 18% GST)",
       invoiceDate: "22 Nov 2026",
-      viewInvoiceUrl: "https://app.trustiq.in/billing/invoices/INV-2026-089",
+      viewInvoiceUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
@@ -522,7 +528,7 @@ const TEMPLATES = {
         billingPeriod = "Current Cycle",
         totalAmount = "₹0.00",
         invoiceDate = "Today",
-        viewInvoiceUrl = "https://app.trustiq.in/billing",
+        viewInvoiceUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = `Tax Invoice #${invoiceNumber} for your TrustIQ Subscription`;
@@ -559,7 +565,7 @@ const TEMPLATES = {
       planName: "Pro Tier (Annual)",
       renewalDate: "05 Dec 2026",
       renewalAmount: "₹14,999.00",
-      manageUrl: "https://app.trustiq.in/billing",
+      manageUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
@@ -567,7 +573,7 @@ const TEMPLATES = {
         planName = "Annual Plan",
         renewalDate = "Upcoming date",
         renewalAmount = "₹0.00",
-        manageUrl = "https://app.trustiq.in/billing",
+        manageUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = `Upcoming Renewal Reminder: TrustIQ ${planName} on ${renewalDate}`;
@@ -603,14 +609,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       planName: "Enterprise Tier",
       activeUntil: "30 Nov 2026",
-      reactivateUrl: "https://app.trustiq.in/billing/renew",
+      reactivateUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
         userName = "Customer",
         planName = "Enterprise Plan",
         activeUntil = "the end of your current cycle",
-        reactivateUrl = "https://app.trustiq.in/billing",
+        reactivateUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = "Your TrustIQ ERP Subscription Has Been Cancelled";
@@ -647,14 +653,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       planName: "Pro Tier",
       expiredOn: "22 Nov 2026",
-      renewUrl: "https://app.trustiq.in/billing/renew",
+      renewUrl: `${APP_BASE_URL}/billing/renew`,
     },
     render: (data = {}) => {
       const {
         userName = "Customer",
         planName = "Pro Tier",
         expiredOn = "Today",
-        renewUrl = "https://app.trustiq.in/billing/renew",
+        renewUrl = `${APP_BASE_URL}/billing/renew`,
       } = data;
 
       const subject = "Subscription Expired: Reconnect TrustIQ ERP";
@@ -692,7 +698,7 @@ const TEMPLATES = {
       newPlan: "Enterprise Tier",
       effectiveDate: "22 Nov 2026",
       featuresUnlocked: "Unlimited invoices, automated E-Way bills, multi-branch, audit trail",
-      dashboardUrl: "https://app.trustiq.in/dashboard",
+      dashboardUrl: `${APP_BASE_URL}/dashboard`,
     },
     render: (data = {}) => {
       const {
@@ -701,7 +707,7 @@ const TEMPLATES = {
         newPlan = "Enterprise Tier",
         effectiveDate = "Immediate",
         featuresUnlocked = "Higher limits and enterprise modules",
-        dashboardUrl = "https://app.trustiq.in/dashboard",
+        dashboardUrl = `${APP_BASE_URL}/dashboard`,
       } = data;
 
       const subject = `Congratulations on upgrading to TrustIQ ${newPlan}!`;
@@ -738,7 +744,7 @@ const TEMPLATES = {
       currentPlan: "Enterprise Tier",
       newPlan: "Standard Tier",
       effectiveFrom: "01 Dec 2026",
-      billingUrl: "https://app.trustiq.in/billing",
+      billingUrl: `${APP_BASE_URL}/upgrade`,
     },
     render: (data = {}) => {
       const {
@@ -746,7 +752,7 @@ const TEMPLATES = {
         currentPlan = "Enterprise Tier",
         newPlan = "Standard Tier",
         effectiveFrom = "Next Billing Cycle",
-        billingUrl = "https://app.trustiq.in/billing",
+        billingUrl = `${APP_BASE_URL}/upgrade`,
       } = data;
 
       const subject = `Your TrustIQ Plan Downgrade Confirmation to ${newPlan}`;
@@ -828,14 +834,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       companyName: "Acme Logistics Pvt Ltd",
       email: "alex@acme.com",
-      loginUrl: "https://app.trustiq.in/login",
+      loginUrl: `${APP_BASE_URL}/login`,
     },
     render: (data = {}) => {
       const {
         userName = "Valued User",
         companyName = "Your Business",
         email = "",
-        loginUrl = "https://app.trustiq.in/login",
+        loginUrl = `${APP_BASE_URL}/login`,
       } = data;
 
       const subject = `Welcome to TrustIQ ERP, ${userName}!`;
@@ -874,13 +880,13 @@ const TEMPLATES = {
     description: "Sent after registration or email update to verify ownership.",
     sampleData: {
       userName: "Alex Johnson",
-      verifyUrl: "https://app.trustiq.in/verify-email?token=abcdef123456",
+      verifyUrl: `${APP_BASE_URL}/login`,
       expiresIn: "24 hours",
     },
     render: (data = {}) => {
       const {
         userName = "User",
-        verifyUrl = "https://app.trustiq.in/verify-email",
+        verifyUrl = `${APP_BASE_URL}/login`,
         expiresIn = "24 hours",
       } = data;
 
@@ -914,7 +920,7 @@ const TEMPLATES = {
       ipAddress: "103.212.145.89",
       location: "Bengaluru, Karnataka, India",
       loginTime: "22 Nov 2026, 12:45 PM IST",
-      secureAccountUrl: "https://app.trustiq.in/settings/security",
+      secureAccountUrl: `${APP_BASE_URL}/settings/company`,
     },
     render: (data = {}) => {
       const {
@@ -923,7 +929,7 @@ const TEMPLATES = {
         ipAddress = "Hidden",
         location = "Unknown Location",
         loginTime = new Date().toLocaleString(),
-        secureAccountUrl = "https://app.trustiq.in/settings/security",
+        secureAccountUrl = `${APP_BASE_URL}/settings/company`,
       } = data;
 
       const subject = `Security Alert: New sign-in to your TrustIQ account (${location})`;
@@ -958,13 +964,13 @@ const TEMPLATES = {
     description: "Sent when the user requests a password recovery link.",
     sampleData: {
       userName: "Alex Johnson",
-      resetUrl: "https://app.trustiq.in/reset-password?token=98234-fedcba",
+      resetUrl: `${APP_BASE_URL}/login`,
       expiresIn: "60 minutes",
     },
     render: (data = {}) => {
       const {
         userName = "User",
-        resetUrl = "https://app.trustiq.in/reset-password",
+        resetUrl = `${APP_BASE_URL}/login`,
         expiresIn = "60 minutes",
       } = data;
 
@@ -996,14 +1002,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       changedAt: "22 Nov 2026, 12:45 PM IST",
       device: "Desktop Browser",
-      supportUrl: "https://app.trustiq.in/support",
+      supportUrl: `${APP_BASE_URL}/settings/company`,
     },
     render: (data = {}) => {
       const {
         userName = "User",
         changedAt = new Date().toLocaleString(),
         device = "Web Application",
-        supportUrl = "https://app.trustiq.in/support",
+        supportUrl = `${APP_BASE_URL}/settings/company`,
       } = data;
 
       const subject = "Your TrustIQ password has been changed";
@@ -1039,14 +1045,14 @@ const TEMPLATES = {
       userName: "Alex Johnson",
       activatedBy: "Super Administrator",
       companyName: "Acme Logistics",
-      loginUrl: "https://app.trustiq.in/login",
+      loginUrl: `${APP_BASE_URL}/login`,
     },
     render: (data = {}) => {
       const {
         userName = "User",
         activatedBy = "Administrator",
         companyName = "Your Business",
-        loginUrl = "https://app.trustiq.in/login",
+        loginUrl = `${APP_BASE_URL}/login`,
       } = data;
 
       const subject = "Your TrustIQ Account Has Been Activated!";
@@ -1165,7 +1171,7 @@ const TEMPLATES = {
       oldEmail: "alex.old@acme.com",
       newEmail: "alex.new@acme.com",
       updatedAt: "22 Nov 2026, 12:45 PM IST",
-      supportUrl: "https://app.trustiq.in/support",
+      supportUrl: `${APP_BASE_URL}/settings/company`,
     },
     render: (data = {}) => {
       const {
@@ -1173,7 +1179,7 @@ const TEMPLATES = {
         oldEmail = "old@email.com",
         newEmail = "new@email.com",
         updatedAt = new Date().toLocaleString(),
-        supportUrl = "https://app.trustiq.in/support",
+        supportUrl = `${APP_BASE_URL}/settings/company`,
       } = data;
 
       const subject = "Security Notification: Your TrustIQ account email was changed";

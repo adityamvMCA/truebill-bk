@@ -2,6 +2,9 @@ require("dotenv").config();
 
 const mongoose = require("mongoose");
 const Menu = require("../src/models/Menu");
+const {
+  syncAllExternalClustersRegistry,
+} = require("../src/tenancy/externalClusterSync");
 
 const MONGODB_URI =
   process.env.MONGODB_URI ||
@@ -991,7 +994,13 @@ const seedMenus = async () => {
   try {
     validateMenus();
 
-    await mongoose.connect(MONGODB_URI);
+    await mongoose.connect(
+      MONGODB_URI,
+      process.env.TENANT_DATABASES_ENABLED === "true"
+        ? { autoCreate: false, autoIndex: false }
+        : {},
+    );
+    await Menu.createIndexes();
 
     let created = 0;
     let updated = 0;
@@ -1046,6 +1055,15 @@ const seedMenus = async () => {
     console.log(`Unchanged: ${unchanged}`);
     console.log(`Parent menus: ${menus.length}`);
     console.log(`Child menus: ${childCount}`);
+
+    if (process.env.TENANT_DATABASES_ENABLED === "true") {
+      await syncAllExternalClustersRegistry().catch((syncErr) => {
+        console.warn(
+          "External cluster menu sync warning:",
+          syncErr?.message || syncErr,
+        );
+      });
+    }
   } catch (error) {
     console.error("Menu seeding failed:", error?.message || error);
     process.exitCode = 1;

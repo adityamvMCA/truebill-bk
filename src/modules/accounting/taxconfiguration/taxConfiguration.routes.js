@@ -22,4 +22,10 @@ router.put(
   controller.saveTaxConfiguration,
 );
 
+router.post(
+  "/auto-setup",
+  requirePermission("taxConfiguration.update"),
+  controller.autoSetupTaxConfiguration,
+);
+
 module.exports = router;

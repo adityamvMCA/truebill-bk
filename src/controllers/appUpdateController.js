@@ -1,9 +1,11 @@
 const fs = require("fs");
 const path = require("path");
 const User = require("../models/User");
+const Tenant = require("../models/Tenant");
 const AppRelease = require("../models/AppRelease");
 const APP_VERSION = require("../config/appVersion");
 const NotificationService = require("../services/notificationService");
+const { getActiveUsersForTenantIds } = require("../tenancy/tenantUserResolver");
 
 const DOWNLOADS_DIR =
   process.env.DOWNLOADS_DIR || path.resolve(__dirname, "../../downloads");
@@ -98,12 +100,38 @@ const getAndroidVersionPayload = async () => {
 };
 
 const dispatchUpdateNotifications = async (releaseInfo) => {
-  const users = await User.find({
+  const centralUsers = await User.find({
     isActive: true,
     tenantId: { $exists: true, $ne: null },
   })
     .select("_id tenantId")
     .lean();
+
+  const deduped = new Map();
+  for (const u of centralUsers) {
+    deduped.set(String(u._id), { _id: u._id, tenantId: u.tenantId });
+  }
+
+  const readyTenants = await Tenant.find({
+    isActive: true,
+    storageMode: "DEDICATED",
+    provisioningStatus: "READY",
+  })
+    .select("+externalMongoUriEncrypted")
+    .lean();
+
+  for (const t of readyTenants) {
+    try {
+      const tUsers = await getActiveUsersForTenantIds(t);
+      for (const u of tUsers) {
+        deduped.set(String(u._id), { _id: u._id, tenantId: t._id });
+      }
+    } catch {
+      // ignore unreachable external clusters during push broadcast
+    }
+  }
+
+  const users = Array.from(deduped.values());
 
   let created = 0;
   let skipped = 0;

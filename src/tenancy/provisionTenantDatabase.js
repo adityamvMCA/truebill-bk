@@ -386,6 +386,8 @@ const { performance } = require("node:perf_hooks");
 const {
   getReadyTenantConnection,
   getProvisioningConnection,
+  ensureTenantConnection,
+  getEffectiveTenantDatabaseName,
 } = require("./tenantConnectionManager");
 const { getTenantAccountingModels } = require("./tenantAccountingModels");
 const {
@@ -467,7 +469,8 @@ const assertConnection = (connection, tenant) => {
     throw new Error("A valid Mongoose connection is required");
   if (connection.readyState !== 1)
     throw new Error("The database connection is not ready");
-  if (connection.name !== tenant.databaseName)
+  const expectedDbName = getEffectiveTenantDatabaseName(tenant);
+  if (connection.name !== expectedDbName)
     throw new Error("Tenant connection does not match tenant databaseName");
 };
 const assertModels = (models, connection, names) => {
@@ -544,6 +547,7 @@ const provisionTenantDatabase = async ({ tenant, userId = null }) => {
   const actorId = normalizeUserId(userId);
   const totalStart = performance.now();
   const { durations, time } = createTimer(validTenant._id);
+  await time("ensureConnection", () => ensureTenantConnection(validTenant));
   const connection = getProvisioningConnection(validTenant);
   assertConnection(connection, validTenant);
   const models = getTenantAccountingModels(connection);
@@ -635,6 +639,7 @@ const provisionTenantDatabase = async ({ tenant, userId = null }) => {
 
 const provisionWarehousesForTenant = async ({ tenant, userId = null }) => {
   const validTenant = assertTenant(tenant);
+  await ensureTenantConnection(validTenant);
   const connection = getReadyTenantConnection(validTenant);
   assertConnection(connection, validTenant);
   const models = getTenantAccountingModels(connection);

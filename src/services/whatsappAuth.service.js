@@ -5,6 +5,10 @@ const WhatsAppSession = require("../models/WhatsAppSession");
 const Customer = require("../modules/customers/customer.model");
 const Supplier = require("../modules/suppliers/supplier.model");
 const MessagingSettings = require("../models/MessagingSettings");
+const {
+  findUsersByPhoneAcrossDbs,
+  findUserForLoginAcrossDbs,
+} = require("../tenancy/tenantUserResolver");
 
 const SESSION_DURATION_HOURS = 24 * 30; // 30 days for mobile-identified users
 
@@ -70,22 +74,17 @@ async function identifyTenantByPhone(rawPhone, businessPhoneId = null) {
 
   const tenantFilter = resolvedTenant ? { tenantId: resolvedTenant._id } : {};
 
-  // 2. Search in User collection (ADMIN / STAFF)
-  let user = await User.findOne({
-    ...tenantFilter,
-    phone: { $in: possiblePhoneFormats },
-  }).lean();
-
-  if (!user && last10.length === 10) {
-    user = await User.findOne({
-      ...tenantFilter,
-      phone: new RegExp(`${last10}$`),
-    }).lean();
-  }
+  // 2. Search in User collections (central + respected tenant DBs)
+  const phoneMatches = last10.length === 10 ? await findUsersByPhoneAcrossDbs(last10) : [];
+  let user = resolvedTenant
+    ? phoneMatches.find(
+        (u) => String(u.tenantId?._id || u.tenantId) === String(resolvedTenant._id),
+      )
+    : phoneMatches[0];
 
   if (user) {
-    const tId = user.tenantId || user.primaryTenantId || resolvedTenant?._id;
-    let tName = resolvedTenant?.businessName;
+    const tId = user.tenantId?._id || user.tenantId || user.primaryTenantId || resolvedTenant?._id;
+    let tName = user.tenantId?.businessName || resolvedTenant?.businessName;
     if (!tName && tId) {
       const t = await Tenant.findById(tId).lean();
       if (t) tName = t.businessName;
@@ -234,19 +233,7 @@ async function authenticate(rawPhone, identifier, password) {
     };
   }
 
-  const lower = inputId.toLowerCase();
-  const queryConditions = [
-    { email: lower },
-    { username: lower },
-    { clientCode: inputId.toUpperCase() },
-  ];
-
-  const digits = inputId.replace(/\D/g, "");
-  if (digits.length >= 10) {
-    queryConditions.push({ phone: digits.slice(-10) });
-  }
-
-  const user = await User.findOne({ $or: queryConditions }).select("+password");
+  const { user, UserModel } = await findUserForLoginAcrossDbs(inputId);
 
   if (!user) {
     return {
@@ -276,7 +263,7 @@ async function authenticate(rawPhone, identifier, password) {
 
   // Auto-save this phone to the user so future messages don't need login!
   if (!user.phone && phone.length >= 10) {
-    await User.findByIdAndUpdate(user._id, { phone: phone.slice(-10) });
+    await (UserModel || User).findByIdAndUpdate(user._id, { phone: phone.slice(-10) });
   }
 
   const expiresAt = new Date(Date.now() + SESSION_DURATION_HOURS * 60 * 60 * 1000);

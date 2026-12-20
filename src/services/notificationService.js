@@ -2,7 +2,9 @@ const Notification = require("../models/Notification");
 const NotificationPreference = require("../models/NotificationPreference");
 const DeviceToken = require("../models/DeviceToken");
 const User = require("../models/User");
+const Tenant = require("../models/Tenant");
 const { getMessaging } = require("firebase-admin/messaging");
+const { getActiveUsersForTenantIds } = require("../tenancy/tenantUserResolver");
 
 const preferenceMap = {
   LOW_STOCK: "lowStock",
@@ -518,13 +520,16 @@ const createForTenant = async ({
     throw new Error(`Unsupported notification type: ${type}`);
   }
 
-  const users = await User.find({
-    tenantId,
-    isActive: true,
-    isDeleted: false,
-  })
-    .select("_id")
-    .lean();
+  const tenantDoc = await Tenant.findById(tenantId).select("+externalMongoUriEncrypted").lean();
+  const users = tenantDoc
+    ? await getActiveUsersForTenantIds(tenantDoc)
+    : await User.find({
+        tenantId,
+        isActive: true,
+        isDeleted: false,
+      })
+        .select("_id")
+        .lean();
 
   if (users.length === 0) {
     return {

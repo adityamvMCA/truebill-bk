@@ -129,10 +129,14 @@ const ROLE_FEATURES = {
 const ROLE_CODES = {
   admin: allPermissions(),
 
-  // Everything admin can do, except deleting records and changing
-  // the tax configuration.
+  // Everything admin can do, except deleting records, closing fiscal years,
+  // managing users/roles/settings, or changing tax configuration.
   manager: allPermissions().filter(
-    (code) => !code.endsWith(".delete") && code !== "taxConfiguration.update",
+    (code) =>
+      !code.endsWith(".delete") &&
+      code !== "taxConfiguration.update" &&
+      code !== "yearClosing.close" &&
+      !code.startsWith("settings."),
   ),
 
   accountant: [
@@ -146,9 +150,13 @@ const ROLE_CODES = {
     "stock-movement.view",
 
     ...p("salesQuotation", "view", "create", "update", "issue", "delete"),
-    ...p("salesInvoice", "view", "create", "update", "post"),
+    ...p("salesInvoice", "view", "create", "update", "post", "ewayBill"),
     ...p("salesReturn", "view", "post"),
     ...p("customerReceipt", "view", "create", "post"),
+    "priceList.view",
+    "branch.view",
+    "auditTrail.view",
+    "profitLoss.view",
 
     ...p("purchaseOrder", "view"),
     ...p("goodsReceipt", "view"),
@@ -174,13 +182,22 @@ const ROLE_CODES = {
       "create",
       "update",
       "initialize",
+      "setup",
       "enableMultiWarehouse",
     ),
+    "warehouseStock.view",
     ...p("stockTransfer", "view", "create"),
 
-    ...p("expense", "view", "create", "update", "approve"),
+    ...p("expense", "view", "create", "update", "approve", "cancel"),
     ...p("note", "view", "create"),
-    ...p("tds", "view", "deduct"),
+    ...p("tds", "view", "deduct", "manage"),
+    ...p("budget", "view", "manage"),
+    ...p("cheque", "view", "manage"),
+    "fixedAsset.view",
+    "paymentReminder.view",
+    "yearClosing.view",
+    "gst.gstrReports",
+    "gst.gstrReports.export",
   ],
 
   sales: [
@@ -194,9 +211,14 @@ const ROLE_CODES = {
     ...p("salesQuotation", "view", "create", "update", "issue"),
     ...p("salesOrder", "view", "create", "update", "confirm", "cancel"),
     ...p("deliveryNote", "view", "create", "update", "dispatch", "deliver"),
-    ...p("salesInvoice", "view", "create", "update"),
+    ...p("salesInvoice", "view", "create", "update", "ewayBill"),
     ...p("salesReturn", "view", "create"),
     ...p("customerReceipt", "view", "create", "post"),
+    ...p("transporter", "view", "create", "update"),
+    "priceList.view",
+    "branch.view",
+    "share.view",
+    "share.send",
 
     ...p("purchaseRequisition", "view", "create"),
   ],
@@ -240,7 +262,8 @@ const ROLE_CODES = {
     ...p("hsn", "view", "create", "update"),
     ...p("tax", "view"),
 
-    ...p("warehouse", "view", "create", "update", "initialize"),
+    ...p("warehouse", "view", "create", "update", "initialize", "setup"),
+    "warehouseStock.view",
     ...p("stockTransfer", "view", "create"),
 
     "stock-movement.view",

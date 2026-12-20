@@ -1,6 +1,7 @@
 const LegacyLedger = require("../modules/accounting/ledgers/ledger.model");
 const LegacyLedgerGroup = require("../modules/accounting/ledger-groups/ledgerGroup.model");
 const LegacyAuditLog = require("../models/AuditLog");
+const LegacyUser = require("../models/User");
 const LegacyBank = require("../modules/banks/bank.model");
 const LegacyJournal = require("../modules/accounting/journals/journal.model");
 const LegacyPurchaseBill = require("../modules/purchase-bills/purchaseBill.model");
@@ -146,6 +147,7 @@ const getTenantAccountingModels = (connection) => {
     LedgerGroup: LegacyLedgerGroup,
     Ledger: LegacyLedger,
     AuditLog: LegacyAuditLog,
+    User: LegacyUser,
     Bank: LegacyBank,
     Journal: LegacyJournal,
     PurchaseBill: LegacyPurchaseBill,

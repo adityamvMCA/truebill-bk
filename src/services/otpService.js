@@ -5,6 +5,11 @@ const Tenant = require("../models/Tenant");
 const LoginOtp = require("../models/LoginOtp");
 const { sendText } = require("./whatsapp");
 const { sendMail } = require("./mailer");
+const {
+  findUserByIdAcrossDbs,
+  findUsersByPhoneAcrossDbs,
+  findOneUserAcrossDbs,
+} = require("../tenancy/tenantUserResolver");
 
 const OTP_EXPIRY_MINUTES = 10;
 const RESEND_COOLDOWN_SECONDS = 30;
@@ -46,50 +51,7 @@ const findUsersByPhone = async (rawPhone) => {
     return [];
   }
 
-  const phoneRegex = new RegExp(`${local10}$`);
-
-  // 1. Direct User match
-  let users = await User.find({
-    phone: { $regex: phoneRegex },
-    isActive: true,
-  })
-    .populate("tenantId", "businessName clientCode status isActive subscriptionPlan subscriptionEnd")
-    .lean();
-
-  // 2. If no direct match on User.phone, search Tenant.phone
-  if (!users || users.length === 0) {
-    const matchingTenants = await Tenant.find({
-      phone: { $regex: phoneRegex },
-      isActive: true,
-    })
-      .select("businessName clientCode status isActive subscriptionPlan subscriptionEnd")
-      .lean();
-
-    if (matchingTenants.length > 0) {
-      const tenantIds = matchingTenants.map((t) => t._id);
-      const tenantUsers = await User.find({
-        tenantId: { $in: tenantIds },
-        isActive: true,
-      })
-        .populate("tenantId", "businessName clientCode status isActive subscriptionPlan subscriptionEnd")
-        .lean();
-
-      // If tenant users found, prefer admin users or all active users
-      if (tenantUsers.length > 0) {
-        users = tenantUsers;
-
-        // Auto-sync User.phone in background for faster subsequent lookups
-        const userIdsToUpdate = tenantUsers.filter((u) => !u.phone).map((u) => u._id);
-        if (userIdsToUpdate.length > 0) {
-          User.updateMany({ _id: { $in: userIdsToUpdate } }, { $set: { phone: local10 } }).catch(
-            (err) => console.error("Error auto-syncing User.phone:", err),
-          );
-        }
-      }
-    }
-  }
-
-  return users;
+  return findUsersByPhoneAcrossDbs(local10);
 };
 
 /**
@@ -352,8 +314,9 @@ const verifyOtp = async ({ phone, otp, userId }) => {
     throw new Error("Invalid or expired OTP. Please request a new code.");
   }
 
-  // Find user
-  const user = await User.findById(otpRecord.userId);
+  // Find user (in central OR respected tenant DB)
+  const resolved = await findUserByIdAcrossDbs(otpRecord.userId, otpRecord.tenantId || null);
+  const user = resolved?.user;
   if (!user || !user.isActive) {
     throw new Error("User account is inactive or not found");
   }
@@ -361,7 +324,7 @@ const verifyOtp = async ({ phone, otp, userId }) => {
   // Delete used OTP
   await LoginOtp.deleteMany({ userId: user._id });
 
-  return { valid: true, user };
+  return { valid: true, user, UserModel: resolved?.UserModel || User };
 };
 
 const maskEmail = (email) => {
@@ -383,13 +346,18 @@ const findActiveUserForReset = async (identifier) => {
     conditions.push({ phone: { $regex: new RegExp(`${digits.slice(-10)}$`) } });
   }
 
-  let user = await User.findOne({ $or: conditions, isActive: true });
+  const resolvedDirect = await findOneUserAcrossDbs({ $or: conditions, isActive: true });
+  let user = resolvedDirect?.user || null;
 
   if (!user && digits.length >= 10) {
     const matches = await findUsersByPhone(digits);
-    user = matches.find((u) => u.role === "admin") || matches[0] || null;
-    if (user?._id) {
-      user = await User.findById(user._id);
+    const matched = matches.find((u) => u.role === "admin") || matches[0] || null;
+    if (matched?._id) {
+      const resolvedMatch = await findUserByIdAcrossDbs(
+        matched._id,
+        matched.tenantId?._id || matched.tenantId || null,
+      );
+      user = resolvedMatch?.user || null;
     }
   }
 
@@ -495,7 +463,8 @@ const resetPasswordWithOtp = async ({ identifier, userId, otp, newPassword }) =>
 
   let targetUser = null;
   if (userId) {
-    targetUser = await User.findById(userId);
+    const resolvedTarget = await findUserByIdAcrossDbs(userId);
+    targetUser = resolvedTarget?.user || null;
   }
   if (!targetUser) {
     targetUser = await findActiveUserForReset(identifier);

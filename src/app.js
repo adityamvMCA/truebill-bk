@@ -90,6 +90,7 @@ const registerLogisticsSocket = require("./modules/logistics/logistics.socket");
 const Tenant = require("./models/Tenant"); // ADAPT: path of your Tenant model
 const {
   getReadyTenantConnection,
+  ensureTenantConnection,
 } = require("./tenancy/tenantConnectionManager");
 const {
   getTenantAccountingModels,
@@ -265,6 +266,7 @@ registerScannerSocket(io, {
   resolveSocketContext: async (user) => {
     const tenant = await Tenant.findById(user.tenantId); // ADAPT: use the same lookup as resolveTenant
     if (!tenant) throw new Error("Tenant not found");
+    await ensureTenantConnection(tenant);
     const connection = getReadyTenantConnection(tenant);
     return {
       tenantId: tenant._id,

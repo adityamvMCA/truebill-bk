@@ -162,7 +162,11 @@ const openShift = async ({ tenant, userId, payload = {} }) => {
 
   const openingCashPaise = rupeesToPaiseSafe(payload.openingCash ?? 0, "Opening cash");
   let cashierName = null;
-  if (CentralUser && CentralUser.db?.readyState === 1) {
+  if (models?.User) {
+    const tu = await models.User.findById(userId).select("name username email").lean();
+    cashierName = tu?.name || tu?.username || tu?.email || null;
+  }
+  if (!cashierName && CentralUser && CentralUser.db?.readyState === 1) {
     const u = await CentralUser.findById(userId).select("name username email").lean();
     cashierName = u?.name || u?.username || u?.email || null;
   }

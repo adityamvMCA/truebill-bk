@@ -1,6 +1,13 @@
 const crypto = require("crypto");
 const Menu = require("../models/Menu");
 const { getEntitlements, norm } = require("../services/entitlements");
+const { syncAllExternalClustersRegistry } = require("../tenancy/externalClusterSync");
+
+const triggerExternalMenuSync = () => {
+  syncAllExternalClustersRegistry().catch((err) =>
+    console.warn("[ExternalClusterSync] Menu sync warning:", err?.message || err),
+  );
+};
 
 const normalizeRoles = (roles) =>
   Array.isArray(roles)
@@ -165,6 +172,7 @@ const getMenuByRole = async (req, res) => {
     const appCode = norm(req.query.appCode || "truebill");
     const isDeveloper = req.user?.platformRole === "developer";
     const isSupport = req.user?.platformRole === "support";
+    const isAdmin = userRole === "admin";
 
     if (!userRole && !isDeveloper && !isSupport) {
       return fail(res, 401, "User role is missing");
@@ -186,12 +194,21 @@ const getMenuByRole = async (req, res) => {
         ? ent.features
         : new Set(ent?.features || []);
 
+    const hasCustomPerms =
+      Boolean(req.user?.hasCustomPermissions) &&
+      !isDeveloper &&
+      !isSupport &&
+      !isAdmin;
+    const userPermSet = new Set(
+      (Array.isArray(req.user?.permissions) ? req.user.permissions : []).map(norm),
+    );
+
     const query = {
       appCode,
       isActive: true,
     };
 
-    if (!isDeveloper && !isSupport) {
+    if (!isDeveloper && !isSupport && !isAdmin) {
       query.roles = userRole;
     }
 
@@ -208,7 +225,16 @@ const getMenuByRole = async (req, res) => {
 
       if (isDeveloper || isSupport) return true;
 
-      return featureSet.has(norm(feature));
+      const f = norm(feature);
+      if (!featureSet.has(f)) return false;
+
+      if (isAdmin) return true;
+      if (!hasCustomPerms || f === "dashboard") return true;
+
+      return (
+        userPermSet.has(f) ||
+        userPermSet.has(f.split(".")[0])
+      );
     };
 
     const groupMap = new Map();
@@ -224,6 +250,7 @@ const getMenuByRole = async (req, res) => {
             child.isActive !== false &&
             (isDeveloper ||
               isSupport ||
+              isAdmin ||
               (child.roles || []).includes(userRole)) &&
             allowed(child.feature),
         )
@@ -305,6 +332,7 @@ const createMenu = async (req, res) => {
       documentNumber: newDocNo(data.appCode),
       createdBy: req.user?.userId || null,
     });
+    triggerExternalMenuSync();
     return res
       .status(201)
       .json({ success: true, message: "Menu created successfully", menu });
@@ -351,6 +379,7 @@ const addChild = async (req, res) => {
     );
 
     if (!menu) return fail(res, 409, "This submenu already exists");
+    triggerExternalMenuSync();
     return res
       .status(201)
       .json({ success: true, message: "Submenu added successfully", menu });
@@ -373,6 +402,7 @@ const updateMenu = async (req, res) => {
 
     Object.assign(menu, data);
     await menu.save();
+    triggerExternalMenuSync();
     return res.json({
       success: true,
       message: "Menu updated successfully",
@@ -398,6 +428,7 @@ const deleteMenu = async (req, res) => {
       { new: true },
     );
     if (!menu) return fail(res, 404, "Menu not found");
+    triggerExternalMenuSync();
     return res.json({
       success: true,
       message: "Menu deactivated successfully",
@@ -444,6 +475,7 @@ const bulkMenus = async (req, res) => {
       return fail(res, 409, `Menu already exists: ${existing[0].label}`);
 
     const result = await Menu.insertMany(docs, { ordered: true });
+    triggerExternalMenuSync();
     return res.status(201).json({
       success: true,
       message: "Menus created successfully",

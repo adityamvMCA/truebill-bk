@@ -105,6 +105,11 @@ const schema = new mongoose.Schema(
       default: [],
     },
 
+    hasCustomPermissions: {
+      type: Boolean,
+      default: false,
+    },
+
     isActive: {
       type: Boolean,
       default: true,
