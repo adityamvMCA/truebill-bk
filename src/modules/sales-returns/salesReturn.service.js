@@ -206,6 +206,7 @@ const postSalesReturn = async ({ tenant, userId, ipAddress, returnNumber }) => {
             connection,
             userId,
             productId: item.productId,
+            ...(invoice.warehouseId ? { warehouseId: invoice.warehouseId } : {}),
             movementType: "SALES_RETURN",
             quantity: item.quantity,
             unitRate: item.unitRatePaise / 100,
@@ -342,6 +343,12 @@ const validateObjectId = (value, fieldName) => {
   }
 
   return value;
+};
+
+const toUtcDayStart = (value) => {
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return null;
+  return new Date(`${dt.toISOString().slice(0, 10)}T00:00:00.000Z`);
 };
 
 const parseReturnDate = (value) => {
@@ -627,7 +634,6 @@ const buildReturnItems = async ({
       "cgstAmountPaise",
       "sgstAmountPaise",
       "igstAmountPaise",
-      "totalAmountPaise",
     ]) {
       returned[field] = multiplyDivide(
         Number(source[field] || 0),
@@ -635,6 +641,14 @@ const buildReturnItems = async ({
         sourceQuantity,
       );
     }
+
+    // Derive total directly from components so Dr (taxable + GST) === Cr (totalAmountPaise)
+    returned.totalAmountPaise = safeAmount(
+      returned.taxableAmountPaise +
+        returned.cgstAmountPaise +
+        returned.sgstAmountPaise +
+        returned.igstAmountPaise,
+    );
 
     items.push(returned);
   }
@@ -709,7 +723,8 @@ const createSalesReturn = async ({
         throw createError("Only posted sales invoices can be returned", 409);
       }
 
-      if (returnDate < new Date(invoice.invoiceDate)) {
+      const invoiceDay = toUtcDayStart(invoice.invoiceDate);
+      if (invoiceDay && returnDate < invoiceDay) {
         throw createError("Return date cannot be before invoice date");
       }
 
@@ -912,7 +927,19 @@ const updateSalesReturn = async ({
         ? parseReturnDate(payload.returnDate)
         : new Date(salesReturn.returnDate);
 
-      if (nextDate < new Date(invoice.invoiceDate)) {
+      if (
+        payload.invoiceNumber &&
+        normalizeCode(payload.invoiceNumber) !==
+          normalizeCode(salesReturn.sourceInvoiceNumber)
+      ) {
+        throw createError(
+          "Source invoice cannot be changed on an existing sales return",
+          409,
+        );
+      }
+
+      const invoiceDay = toUtcDayStart(invoice.invoiceDate);
+      if (invoiceDay && nextDate < invoiceDay) {
         throw createError("Return date cannot be before invoice date");
       }
 

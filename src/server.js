@@ -29,6 +29,14 @@ const {
 } = require("./modules/ca-share/caAutoShareScheduler");
 
 const {
+  startRecurringInvoiceScheduler,
+} = require("./modules/sales-invoices/recurring/recurringInvoiceScheduler");
+
+const {
+  startPaymentReminderScheduler,
+} = require("./modules/payment-reminders/paymentReminderScheduler");
+
+const {
   warmAllExternalTenantConnections,
 } = require("./tenancy/tenantConnectionManager");
 
@@ -63,6 +71,10 @@ const PORT = process.env.PORT || 5001;
     startNightlyBackupScheduler();
 
     startCaAutoShareScheduler();
+
+    startRecurringInvoiceScheduler();
+
+    startPaymentReminderScheduler();
 
     app.listen(PORT, () => {
       console.log(

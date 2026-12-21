@@ -201,6 +201,8 @@ const resolveProductCategory = async ({
   tenantId,
   value,
   session,
+  connection = null,
+  userId = null,
   existingCategory = null,
   preserveExisting = false,
 }) => {
@@ -248,10 +250,25 @@ const resolveProductCategory = async ({
     .lean();
 
   if (!category) {
-    throw createError(
-      `Category "${name}" does not exist. Create it in Inventory Categories first.`,
-      409,
+    const categoryCode = await getNextSequence("CAT", String(tenantId), 3, {
+      connection: connection || Product.db,
+      session,
+    });
+    const [created] = await ProductCategory.create(
+      [
+        {
+          tenantId,
+          categoryCode,
+          name,
+          normalizedName: name.toLowerCase(),
+          status: "ACTIVE",
+          createdBy: userId || null,
+          updatedBy: userId || null,
+        },
+      ],
+      { session },
     );
+    return created.name;
   }
 
   if (category.status !== "ACTIVE") {
@@ -500,6 +517,8 @@ const createProduct = async ({ tenant, userId, payload, ipAddress }) =>
         tenantId: context.tenantId,
         value: payload.category,
         session: context.session,
+        connection: context.connection,
+        userId: context.userId,
       });
 
       fields.brand = await resolveProductBrand({
@@ -507,6 +526,8 @@ const createProduct = async ({ tenant, userId, payload, ipAddress }) =>
         tenantId: context.tenantId,
         value: fields.brand,
         session: context.session,
+        connection: context.connection,
+        userId: context.userId,
       });
 
       fields.unit = await resolveProductUnit({
@@ -514,6 +535,7 @@ const createProduct = async ({ tenant, userId, payload, ipAddress }) =>
         tenantId: context.tenantId,
         value: fields.unit,
         session: context.session,
+        userId: context.userId,
       });
 
       fields.hsnSacCode = await resolveHsnSacCode({
@@ -521,6 +543,8 @@ const createProduct = async ({ tenant, userId, payload, ipAddress }) =>
         tenantId: context.tenantId,
         value: fields.hsnSacCode,
         session: context.session,
+        userId: context.userId,
+        defaultGstRate: fields.gstRate,
       });
 
       fields.gstRate = await resolveTaxRate({
@@ -528,6 +552,7 @@ const createProduct = async ({ tenant, userId, payload, ipAddress }) =>
         tenantId: context.tenantId,
         value: fields.gstRate,
         session: context.session,
+        userId: context.userId,
       });
 
       const productCode = await getNextSequence(
@@ -1027,6 +1052,8 @@ const updateProduct = async ({
           tenantId: context.tenantId,
           value: input.category,
           session: context.session,
+          connection: context.connection,
+          userId: context.userId,
           existingCategory: product.category,
           preserveExisting: true,
         });
@@ -1038,6 +1065,8 @@ const updateProduct = async ({
           tenantId: context.tenantId,
           value: input.brand,
           session: context.session,
+          connection: context.connection,
+          userId: context.userId,
           existingBrand: product.brand,
           preserveExisting: true,
         });
@@ -1049,6 +1078,7 @@ const updateProduct = async ({
           tenantId: context.tenantId,
           value: input.unit,
           session: context.session,
+          userId: context.userId,
           existingUnit: product.unit,
           preserveExisting: true,
         });
@@ -1060,6 +1090,8 @@ const updateProduct = async ({
           tenantId: context.tenantId,
           value: input.hsnSacCode,
           session: context.session,
+          userId: context.userId,
+          defaultGstRate: updates.gstRate ?? product.gstRate,
           existingCode: product.hsnSacCode,
           preserveExisting: true,
         });
@@ -1071,6 +1103,7 @@ const updateProduct = async ({
           tenantId: context.tenantId,
           value: input.gstRate,
           session: context.session,
+          userId: context.userId,
           existingRate: product.gstRate,
           preserveExisting: true,
         });

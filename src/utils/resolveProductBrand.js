@@ -1,3 +1,5 @@
+const { getNextSequence } = require("./sequenceGenerator");
+
 const createError = (message, statusCode = 400) => {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -14,6 +16,8 @@ const resolveProductBrand = async ({
   tenantId,
   value,
   session,
+  connection = null,
+  userId = null,
   existingBrand = null,
   preserveExisting = false,
 }) => {
@@ -58,10 +62,25 @@ const resolveProductBrand = async ({
     .lean();
 
   if (!brand) {
-    throw createError(
-      `Brand "${name}" does not exist. Create it in Inventory Brands first.`,
-      409,
+    const brandCode = await getNextSequence("BRD", String(tenantId), 3, {
+      connection: connection || Product.db,
+      session,
+    });
+    const [created] = await ProductBrand.create(
+      [
+        {
+          tenantId,
+          brandCode,
+          name,
+          normalizedName: name.toLowerCase(),
+          status: "ACTIVE",
+          createdBy: userId || null,
+          updatedBy: userId || null,
+        },
+      ],
+      { session },
     );
+    return created.name;
   }
 
   if (brand.status !== "ACTIVE") {

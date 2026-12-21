@@ -9,13 +9,14 @@ const resolveTaxRate = async ({
   tenantId,
   value,
   session,
+  userId = null,
   existingRate = null,
   preserveExisting = false,
 }) => {
   const rate = Number(value);
 
-  if (!Number.isFinite(rate)) {
-    throw createError("A valid tax rate is required");
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+    throw createError("A valid tax rate (0–100) is required");
   }
 
   if (preserveExisting && rate === Number(existingRate)) {
@@ -38,20 +39,40 @@ const resolveTaxRate = async ({
     );
   }
 
-  const taxRate = await TaxRate.findOne({
+  const existingAny = await TaxRate.findOne({
     tenantId,
+    taxType: "GST",
     rate,
-    status: "ACTIVE",
   })
     .session(session)
     .lean();
 
-  if (!taxRate) {
-    throw createError(
-      `Tax rate "${rate}%" does not exist. Create it in Tax Rates first.`,
-      409,
+  if (!existingAny) {
+    const label = `GST ${rate}%`;
+    const [created] = await TaxRate.create(
+      [
+        {
+          tenantId,
+          name: label,
+          normalizedName: label.toLowerCase(),
+          rate,
+          taxType: "GST",
+          status: "ACTIVE",
+          isSystem: false,
+          createdBy: userId || null,
+          updatedBy: userId || null,
+        },
+      ],
+      { session },
     );
+    return created.rate;
   }
+
+  if (existingAny.status !== "ACTIVE") {
+    throw createError(`Tax rate "${rate}%" is inactive`, 409);
+  }
+
+  const taxRate = existingAny;
 
   const locked = await TaxRate.updateOne(
     {

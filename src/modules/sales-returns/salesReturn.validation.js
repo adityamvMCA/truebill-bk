@@ -39,6 +39,9 @@ const createSchema = Joi.object({
 }).unknown(false);
 
 const updateSchema = Joi.object({
+  // Allow unchanged invoiceNumber from older clients without failing validation
+  invoiceNumber: Joi.string().trim().uppercase().min(1).max(100).optional(),
+
   returnDate: dateOnly.optional(),
 
   updateStock: Joi.boolean().optional(),

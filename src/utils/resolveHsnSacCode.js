@@ -14,6 +14,8 @@ const resolveHsnSacCode = async ({
   tenantId,
   value,
   session,
+  userId = null,
+  defaultGstRate = 0,
   existingCode = null,
   preserveExisting = false,
 }) => {
@@ -52,10 +54,25 @@ const resolveHsnSacCode = async ({
     .lean();
 
   if (!record) {
-    throw createError(
-      `HSN/SAC code "${code}" does not exist. Create it in HSN/SAC Codes first.`,
-      409,
+    const rateNum = Number(defaultGstRate);
+    await HsnSacCode.create(
+      [
+        {
+          tenantId,
+          code,
+          description: null,
+          defaultGstRate:
+            Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 100
+              ? rateNum
+              : 0,
+          status: "ACTIVE",
+          createdBy: userId || null,
+          updatedBy: userId || null,
+        },
+      ],
+      { session },
     );
+    return code;
   }
 
   if (record.status !== "ACTIVE") {

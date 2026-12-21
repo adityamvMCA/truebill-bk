@@ -14,6 +14,7 @@ const resolveProductUnit = async ({
   tenantId,
   value,
   session,
+  userId = null,
   existingUnit = null,
   preserveExisting = false,
 }) => {
@@ -67,10 +68,23 @@ const resolveProductUnit = async ({
     .lean();
 
   if (!unit) {
-    throw createError(
-      `Unit "${unitCode}" does not exist. Create it in Inventory Units first.`,
-      409,
+    const [created] = await ProductUnit.create(
+      [
+        {
+          tenantId,
+          unitCode,
+          name: unitCode,
+          normalizedName: unitCode.toLowerCase(),
+          symbol: unitCode,
+          status: "ACTIVE",
+          isSystem: false,
+          createdBy: userId || null,
+          updatedBy: userId || null,
+        },
+      ],
+      { session },
     );
+    return created.unitCode;
   }
 
   if (unit.status !== "ACTIVE") {
