@@ -23,6 +23,10 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APP_KEY }}
           AWS_DEFAULT_REGION: us-east-005
         run: |
+          if [ -z "$BACKUP_MONGO_URI" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::error::Missing GitHub Actions secrets. Add BACKUP_MONGO_URI, B2_KEY_ID, and B2_APP_KEY in Repo Settings -> Secrets and variables -> Actions (or disable this workflow if using TrueBill's built-in DB Backup & Restore scheduler)."
+            exit 1
+          fi
           STAMP=$(date -u +"%Y-%m-%d_%H-%M-UTC")
           FILE="truebill-full-${STAMP}.archive.gz"
           mongodump --uri="$BACKUP_MONGO_URI" --archive="$FILE" --gzip

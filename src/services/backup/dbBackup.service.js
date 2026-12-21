@@ -116,6 +116,10 @@ const resolveBackupConfig = async () => {
     .select("+secretAccessKeyEncrypted")
     .lean();
 
+  const envKeyId = String(process.env.B2_KEY_ID || "").trim();
+  const envSecret = String(process.env.B2_APP_KEY || "").trim();
+  const dbKeyId = String(doc?.accessKeyId || "").trim();
+
   let secretAccessKey = "";
   if (doc?.secretAccessKeyEncrypted) {
     try {
@@ -125,12 +129,10 @@ const resolveBackupConfig = async () => {
     }
   }
 
-  if (!secretAccessKey) {
-    secretAccessKey = String(process.env.B2_APP_KEY || "").trim();
+  const accessKeyId = dbKeyId || envKeyId;
+  if (!secretAccessKey && (!dbKeyId || dbKeyId === envKeyId)) {
+    secretAccessKey = envSecret;
   }
-
-  const accessKeyId =
-    String(doc?.accessKeyId || "").trim() || String(process.env.B2_KEY_ID || "").trim();
 
   const endpoint = b2.normalizeEndpoint(
     doc?.endpoint || process.env.B2_ENDPOINT || "https://s3.us-east-005.backblazeb2.com",
@@ -188,7 +190,17 @@ const saveBackupConfig = async (payload = {}, updatedBy = "") => {
     payload.accessKeyId !== undefined ? payload.accessKeyId : existing?.accessKeyId || "",
   );
   const incomingSecret = cleanCredential(payload.secretAccessKey || "");
-  if (!payload.clearKeys && existing?.accessKeyId && incomingKeyId && incomingKeyId !== existing.accessKeyId && !incomingSecret) {
+  const effectivePrevKeyId =
+    existing?.accessKeyId || String(process.env.B2_KEY_ID || "").trim();
+  const envMatchesIncoming =
+    incomingKeyId && incomingKeyId === String(process.env.B2_KEY_ID || "").trim();
+  if (
+    !payload.clearKeys &&
+    incomingKeyId &&
+    !incomingSecret &&
+    ((effectivePrevKeyId && incomingKeyId !== effectivePrevKeyId) ||
+      (!existing?.secretAccessKeyEncrypted && !envMatchesIncoming))
+  ) {
     const err = new Error(
       "You changed the Backblaze keyID — please also enter its matching Application Key (K00...).",
     );
