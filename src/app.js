@@ -347,6 +347,7 @@ app.use("/api/profit-loss", plRoutes);
 // Public, no login. Only the signed token gives access.
 app.get("/api/public/document-data/:token", publicDocumentData);
 app.get("/public/document-data/:token", publicDocumentData); // alias, in case the print page omits /api
+app.use("/api/public/ca-portal", require("./modules/ca-share/publicCaPortal.routes"));
 
 app.use("/api/documents", documentShareRoutes);
 app.use("/api/print-templates", printTemplateRoutes);
@@ -359,6 +360,7 @@ app.post(
   webhook.receive,
 );
 app.use("/api/share", require("./routes/share.routes"));
+app.use("/api/ca-share", require("./modules/ca-share/caShare.routes"));
 app.use("/api/ai", require("./routes/aiCashflow.routes"));
 app.use("/api/global-search", require("./routes/globalSearch.routes"));
 app.use("/api/hr", hrRoutes);

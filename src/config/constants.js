@@ -198,6 +198,9 @@ const ROLE_CODES = {
     "yearClosing.view",
     "gst.gstrReports",
     "gst.gstrReports.export",
+    "caShare.view",
+    "caShare.send",
+    "caShare.manage",
   ],
 
   sales: [

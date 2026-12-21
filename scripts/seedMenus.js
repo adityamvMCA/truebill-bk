@@ -771,6 +771,14 @@ const menus = [
         "reports.accounting",
         ROLES.MANAGEMENT,
       ),
+      child(
+        "reports-ca-share",
+        "Share with CA",
+        "Briefcase",
+        "/ca-share",
+        "reports.accounting",
+        ROLES.ACCOUNTING,
+      ),
     ],
   },
 

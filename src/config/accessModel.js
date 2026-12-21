@@ -282,7 +282,13 @@ const MODULES = {
       "reports.inventory",
       "reports.accounting",
     ],
-    permissions: ["customerOutstanding.view", "supplierOutstanding.view"],
+    permissions: [
+      "customerOutstanding.view",
+      "supplierOutstanding.view",
+      "caShare.view",
+      "caShare.send",
+      "caShare.manage",
+    ],
   },
 
   settings: {

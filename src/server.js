@@ -25,6 +25,10 @@ const {
 } = require("./services/backup/nightlyBackupScheduler");
 
 const {
+  startCaAutoShareScheduler,
+} = require("./modules/ca-share/caAutoShareScheduler");
+
+const {
   warmAllExternalTenantConnections,
 } = require("./tenancy/tenantConnectionManager");
 
@@ -57,6 +61,8 @@ const PORT = process.env.PORT || 5001;
     startDailyEveningStatsScheduler();
 
     startNightlyBackupScheduler();
+
+    startCaAutoShareScheduler();
 
     app.listen(PORT, () => {
       console.log(

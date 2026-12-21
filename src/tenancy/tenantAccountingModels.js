@@ -140,6 +140,9 @@ const {
 } = require("../modules/payment-reminders/paymentReminder.model");
 const LegacyFixedAsset = require("../modules/fixed-assets/fixedAsset.model");
 const LegacyFiscalPeriodLock = require("../modules/accounting/year-closing/fiscalPeriodLock.model");
+const LegacyCaProfile = require("../modules/ca-share/caProfile.model");
+const LegacyCaShareLink = require("../modules/ca-share/caShareLink.model");
+const LegacyCaShareLog = require("../modules/ca-share/caShareLog.model");
 const getTenantAccountingModels = (connection) => {
   assertConnection(connection);
 
@@ -201,6 +204,9 @@ const getTenantAccountingModels = (connection) => {
     PaymentReminderLog: LegacyPaymentReminderLog,
     FixedAsset: LegacyFixedAsset,
     FiscalPeriodLock: LegacyFiscalPeriodLock,
+    CaProfile: LegacyCaProfile,
+    CaShareLink: LegacyCaShareLink,
+    CaShareLog: LegacyCaShareLog,
   };
 
   const models = {};
