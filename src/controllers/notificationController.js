@@ -10,11 +10,20 @@ const NotificationService = require(
 );
 
 const {
+  getApps,
+} = require("firebase-admin/app");
+
+const {
   getMessaging,
 } = require("firebase-admin/messaging");
 
 const {
+  initializeFirebaseAdminSafe,
+} = require("../config/firebaseAdmin");
+
+const {
   processDailyEveningStats,
+  processMorningSalesGreeting,
   processLowStockAlerts,
 } = require("../services/dailyEveningStatsScheduler");
 
@@ -586,7 +595,17 @@ const testFcmPush = async (
       });
     }
 
-    const deviceTokens =
+    if (getApps().length === 0) {
+      initializeFirebaseAdminSafe();
+    }
+    if (getApps().length === 0) {
+      return res.status(503).json({
+        success: false,
+        message: "Firebase Admin is not configured on the server",
+      });
+    }
+
+    let deviceTokens =
       await DeviceToken.find({
         tenantId,
         userId,
@@ -597,6 +616,18 @@ const testFcmPush = async (
           lastUsedAt: -1,
         })
         .lean();
+
+    if (!deviceTokens.length) {
+      deviceTokens = await DeviceToken.find({
+        userId,
+        platform: "ANDROID",
+        isActive: true,
+      })
+        .sort({
+          lastUsedAt: -1,
+        })
+        .lean();
+    }
 
     if (!deviceTokens.length) {
       return res.status(404).json({
@@ -719,6 +750,20 @@ const triggerDailyStats = async (req, res, next) => {
   }
 };
 
+const triggerMorningGreeting = async (req, res, next) => {
+  try {
+    const { tenantId } = getRequestContext(req);
+    const result = await processMorningSalesGreeting({ targetTenantId: tenantId });
+    return res.status(200).json({
+      success: true,
+      message: "Morning 12 AM sales greeting processed successfully",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const triggerLowStock = async (req, res, next) => {
   try {
     const { tenantId } = getRequestContext(req);
@@ -744,5 +789,6 @@ module.exports = {
   testFcmPush,
   createAppUpdateNotification,
   triggerDailyStats,
+  triggerMorningGreeting,
   triggerLowStock,
 };

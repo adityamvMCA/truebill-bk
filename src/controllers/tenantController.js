@@ -1276,6 +1276,9 @@ const updateTenant = async (req, res) => {
       tagline,
       upi,
       bank,
+      defaultCurrency,
+      loyaltySettings,
+      razorpaySettings,
     } = req.body;
 
     if (businessName !== undefined && !String(businessName).trim()) {
@@ -1358,6 +1361,29 @@ const updateTenant = async (req, res) => {
         accountNo: String(bank.accountNo || bank.accountNumber || "").trim(),
         ifsc: String(bank.ifsc || bank.ifscCode || "").trim().toUpperCase(),
         branch: String(bank.branch || "").trim(),
+      };
+    }
+
+    if (defaultCurrency !== undefined) {
+      const cur = String(defaultCurrency).trim().toUpperCase();
+      if (["INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "JPY"].includes(cur)) {
+        tenant.defaultCurrency = cur;
+      }
+    }
+
+    if (loyaltySettings !== undefined && typeof loyaltySettings === "object" && loyaltySettings !== null) {
+      tenant.loyaltySettings = {
+        enabled: Boolean(loyaltySettings.enabled),
+        pointsPer100Rupees: Math.min(100, Math.max(0, Number(loyaltySettings.pointsPer100Rupees ?? 1) || 0)),
+        rupeesPerPoint: Math.min(100, Math.max(0.01, Number(loyaltySettings.rupeesPerPoint ?? 1) || 1)),
+        minRedeemPoints: Math.max(0, Math.floor(Number(loyaltySettings.minRedeemPoints ?? 10) || 0)),
+        maxRedeemPercent: Math.min(100, Math.max(1, Number(loyaltySettings.maxRedeemPercent ?? 25) || 25)),
+      };
+    }
+
+    if (razorpaySettings !== undefined && typeof razorpaySettings === "object" && razorpaySettings !== null) {
+      tenant.razorpaySettings = {
+        enabled: Boolean(razorpaySettings.enabled),
       };
     }
 

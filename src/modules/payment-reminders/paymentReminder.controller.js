@@ -1,4 +1,5 @@
 const service = require("./paymentReminder.service");
+const razorpayGateway = require("./razorpayGateway.service");
 
 const dashboard = async (req, res, next) => {
   try {
@@ -61,4 +62,39 @@ const runAll = async (req, res, next) => {
   }
 };
 
-module.exports = { dashboard, updateConfig, sendOne, runAll };
+const createPayLink = async (req, res, next) => {
+  try {
+    const result = await razorpayGateway.createInvoicePaymentLink({
+      tenant: req.tenant,
+      invoiceId: req.params.invoiceId,
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: `Razorpay payment link generated: ${result.paymentLink.shortUrl}`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const syncPayLink = async (req, res, next) => {
+  try {
+    const result = await razorpayGateway.syncPaymentLinkStatus({
+      tenant: req.tenant,
+      userId: req.user.userId,
+      invoiceId: req.params.invoiceId,
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: result.receipt
+        ? `Payment received! Auto-created receipt ${result.receipt.receiptNumber}`
+        : `Payment link status: ${result.invoice?.paymentLink?.status || "PENDING"}`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+module.exports = { dashboard, updateConfig, sendOne, runAll, createPayLink, syncPayLink };

@@ -6,6 +6,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: true,
+    defaultTemplateName: "sales_invoice_bill_truebill",
   },
   {
     key: "salesOrder",
@@ -13,6 +14,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: true,
+    defaultTemplateName: "sales_order_bill_truebill",
   },
   {
     key: "salesQuotation",
@@ -20,6 +22,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "sales_quotation_bill_truebill",
   },
   {
     key: "delivery",
@@ -27,6 +30,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "delivery_note_bill_truebill",
   },
   {
     key: "salesReturn",
@@ -34,6 +38,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "sales_return_bill_truebill",
   },
   {
     key: "customerReceipt",
@@ -41,6 +46,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "customer_receipt_bill_truebill",
   },
   {
     key: "eway",
@@ -48,6 +54,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "eway_bill_truebill",
   },
   {
     key: "paymentReminder",
@@ -55,6 +62,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "payment_reminder_bill_truebill",
   },
 
   // Purchase & Payables
@@ -64,6 +72,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "purchase_bill_truebill",
   },
   {
     key: "purchaseOrder",
@@ -71,6 +80,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "purchase_order_bill_truebill",
   },
   {
     key: "goodsReceipt",
@@ -78,6 +88,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "goods_receipt_bill_truebill",
   },
   {
     key: "purchaseReturn",
@@ -85,6 +96,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "purchase_return_bill_truebill",
   },
   {
     key: "supplierPayment",
@@ -92,6 +104,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "supplier_payment_bill_truebill",
   },
   {
     key: "purchaseRequisition",
@@ -99,6 +112,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "purchase_requisition_bill_truebill",
   },
   {
     key: "purchaseRfq",
@@ -106,6 +120,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "purchase_rfq_bill_truebill",
   },
   {
     key: "supplierQuotation",
@@ -113,6 +128,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Purchase",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "supplier_quotation_bill_truebill",
   },
 
   // Accounting & Expenses
@@ -122,6 +138,7 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Accounting",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "accounting_note_bill_truebill",
   },
   {
     key: "expense",
@@ -129,13 +146,20 @@ const WHATSAPP_MODULE_CATALOG = [
     category: "Accounting",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: "expense_voucher_bill_truebill",
   },
 ];
 
 const CATALOG_MAP = new Map(WHATSAPP_MODULE_CATALOG.map((m) => [m.key, m]));
 
-const getDefaultTemplateName = () =>
-  process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+const getDefaultTemplateName = (key) => {
+  if (key === "invoice" && process.env.WHATSAPP_SALES_INVOICE_TEMPLATE) {
+    return process.env.WHATSAPP_SALES_INVOICE_TEMPLATE;
+  }
+  const item = key ? CATALOG_MAP.get(key) : null;
+  if (item?.defaultTemplateName) return item.defaultTemplateName;
+  return process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+};
 
 const readMapEntry = (mapOrObj, key) => {
   if (!mapOrObj) return undefined;
@@ -150,6 +174,7 @@ const resolveModuleRule = (settings, key) => {
     category: "Sales",
     defaultEnabled: true,
     defaultAutoSend: false,
+    defaultTemplateName: getDefaultTemplateName(key),
   };
   const saved = readMapEntry(settings?.moduleRules, key) || {};
   return {
@@ -158,7 +183,8 @@ const resolveModuleRule = (settings, key) => {
     category: def.category,
     enabled: saved.enabled !== undefined ? Boolean(saved.enabled) : def.defaultEnabled,
     autoSend: saved.autoSend !== undefined ? Boolean(saved.autoSend) : def.defaultAutoSend,
-    templateName: String(saved.templateName || "").trim() || getDefaultTemplateName(),
+    defaultTemplateName: def.defaultTemplateName || getDefaultTemplateName(key),
+    templateName: String(saved.templateName || "").trim() || getDefaultTemplateName(key),
     headerType: ["image", "document", "none"].includes(saved.headerType)
       ? saved.headerType
       : "image",

@@ -120,12 +120,14 @@ const buildViewUrl = ({ tenantId, docType, ref }) => {
 /**
  * Factory for standard document handlers registered in registry.js.
  */
+const { getDefaultTemplateName } = require("./whatsappModuleCatalog");
+
 const buildDocHandler = ({
   docType,
   printKind = docType,
   messageKind = "message",
   permission,
-  whatsappTemplate = process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill",
+  whatsappTemplate,
   defaultVariableKeys = ["customerName", "invoiceNumber", "amountNumber", "companyName", "contact"],
   modelKey,
   numberField,
@@ -142,7 +144,7 @@ const buildDocHandler = ({
   printKind,
   messageKind,
   permission,
-  whatsappTemplate,
+  whatsappTemplate: whatsappTemplate || getDefaultTemplateName(docType),
   defaultVariableKeys,
 
   async load({ models, tenantId, ref }) {

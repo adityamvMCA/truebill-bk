@@ -19,6 +19,17 @@ const reminderConfigSchema = new mongoose.Schema(
       default:
         "Dear {{customerName}}, Invoice {{invoiceNumber}} for {{amount}} is overdue by {{daysOverdue}} day(s). Please arrange payment at the earliest. {{upiText}}",
     },
+    razorpay: {
+      enabled: { type: Boolean, default: false },
+      keyId: { type: String, trim: true, default: "" },
+      keySecretEnc: { type: String, default: "" },
+      webhookSecretEnc: { type: String, default: "" },
+      defaultReceiptLedgerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "AccountingLedger",
+        default: null,
+      },
+    },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },
   { timestamps: true },

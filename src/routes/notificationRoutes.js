@@ -86,6 +86,7 @@ const {
   testFcmPush,
   createAppUpdateNotification,
   triggerDailyStats,
+  triggerMorningGreeting,
   triggerLowStock,
 } = require("../controllers/notificationController");
 
@@ -159,6 +160,11 @@ router.post(
 router.post(
   "/trigger-daily-stats",
   triggerDailyStats,
+);
+
+router.post(
+  "/trigger-morning-greeting",
+  triggerMorningGreeting,
 );
 
 router.post(

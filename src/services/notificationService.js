@@ -3,7 +3,9 @@ const NotificationPreference = require("../models/NotificationPreference");
 const DeviceToken = require("../models/DeviceToken");
 const User = require("../models/User");
 const Tenant = require("../models/Tenant");
+const { getApps } = require("firebase-admin/app");
 const { getMessaging } = require("firebase-admin/messaging");
+const { initializeFirebaseAdminSafe } = require("../config/firebaseAdmin");
 const { getActiveUsersForTenantIds } = require("../tenancy/tenantUserResolver");
 
 const preferenceMap = {
@@ -206,13 +208,37 @@ const sendPush = async ({ notification, preferences }) => {
       };
     }
 
-    const deviceTokens = await DeviceToken.find({
+    if (getApps().length === 0) {
+      initializeFirebaseAdminSafe();
+    }
+    if (getApps().length === 0) {
+      console.warn("FCM push skipped: Firebase Admin not initialized");
+      return {
+        skipped: true,
+        reason: "FIREBASE_NOT_INITIALIZED",
+        tokensFound: 0,
+        successCount: 0,
+        failureCount: 0,
+      };
+    }
+
+    let deviceTokens = await DeviceToken.find({
       tenantId: notification.tenantId,
       userId: notification.userId,
       isActive: true,
     })
       .select("token platform isActive lastUsedAt")
       .lean();
+
+    if (!deviceTokens.length) {
+      // Fallback for users with multiple companies or active session on another company
+      deviceTokens = await DeviceToken.find({
+        userId: notification.userId,
+        isActive: true,
+      })
+        .select("token platform isActive lastUsedAt")
+        .lean();
+    }
 
     if (!deviceTokens.length) {
       console.log(`No active device tokens for user ${notification.userId}`);
@@ -280,8 +306,8 @@ const sendPush = async ({ notification, preferences }) => {
           sound: preferences.soundEnabled === false ? undefined : "default",
           defaultSound: true,
           defaultVibrateTimings: true,
-          visibility: "PUBLIC",
-          priority: shouldSendHighPriority(priority) ? "MAX" : "HIGH",
+          visibility: "public",
+          priority: shouldSendHighPriority(priority) ? "max" : "high",
         },
       },
     });

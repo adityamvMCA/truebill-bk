@@ -48,6 +48,13 @@ router.post(
 );
 
 router.post(
+  "/generate-gsp",
+  manage,
+  validateSalesInvoiceParams,
+  controller.generateViaGsp,
+);
+
+router.post(
   "/vehicle",
   manage,
   validateSalesInvoiceParams,

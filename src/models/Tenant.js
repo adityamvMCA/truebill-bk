@@ -112,6 +112,24 @@ const schema = new mongoose.Schema(
       branch: { type: String, default: "", trim: true },
     },
 
+    defaultCurrency: {
+      type: String,
+      enum: ["INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "JPY"],
+      default: "INR",
+    },
+
+    loyaltySettings: {
+      enabled: { type: Boolean, default: false },
+      pointsPer100Rupees: { type: Number, default: 1, min: 0, max: 100 },
+      rupeesPerPoint: { type: Number, default: 1, min: 0.01, max: 100 },
+      minRedeemPoints: { type: Number, default: 10, min: 0 },
+      maxRedeemPercent: { type: Number, default: 25, min: 1, max: 100 },
+    },
+
+    razorpaySettings: {
+      enabled: { type: Boolean, default: false },
+    },
+
     status: {
       type: String,
 

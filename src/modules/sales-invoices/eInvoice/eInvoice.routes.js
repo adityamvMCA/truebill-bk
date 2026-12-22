@@ -20,6 +20,13 @@ router.post(
 );
 
 router.post(
+  "/generate-gsp",
+  requirePermission("salesInvoice.post"),
+  validateSalesInvoiceParams,
+  controller.generateViaGsp,
+);
+
+router.post(
   "/cancel",
   requirePermission("salesInvoice.post"),
   validateSalesInvoiceParams,

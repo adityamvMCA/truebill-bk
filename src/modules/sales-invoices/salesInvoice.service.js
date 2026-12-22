@@ -33,6 +33,8 @@ const ELIGIBLE_ORDER_STATUSES = ["CONFIRMED", "IN_PROGRESS", "COMPLETED"];
 
 const TAX_MODES = ["NONE", "INTRA_STATE", "INTER_STATE"];
 
+const SUPPORTED_CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "JPY"];
+
 const GST_RATES = [0, 3, 5, 12, 18, 28];
 
 const AMOUNT_FIELDS = [
@@ -517,6 +519,7 @@ const resolveQuickBillReceiptLedger = async ({
 
 const calculateInvoice = async ({
   models,
+  tenant = null,
   tenantId,
   payload,
   sourceOrder = null,
@@ -822,6 +825,57 @@ const calculateInvoice = async ({
     }
   }
 
+  let appliedLoyaltyPoints = 0;
+  let appliedLoyaltyDiscountPaise = 0;
+  const requestedRedeemPts = Math.max(0, Math.floor(Number(payload.redeemLoyaltyPoints || 0)));
+
+  if (!sourceOrder && requestedRedeemPts > 0) {
+    const loyaltyCfg = tenant?.loyaltySettings || {};
+    if (!loyaltyCfg.enabled) {
+      throw createError("Loyalty points program is not enabled in Company Settings", 400);
+    }
+    const minPts = Math.max(0, Math.floor(Number(loyaltyCfg.minRedeemPoints ?? 10)));
+    if (requestedRedeemPts < minPts) {
+      throw createError(`Minimum ${minPts} loyalty points required to redeem`);
+    }
+    if ((customer.loyaltyPoints || 0) < requestedRedeemPts) {
+      throw createError(
+        `Customer has only ${customer.loyaltyPoints || 0} loyalty points available`,
+        409,
+      );
+    }
+
+    const rupeesPerPoint = Number(loyaltyCfg.rupeesPerPoint ?? 1);
+    const maxRedeemPercent = Math.min(100, Math.max(1, Number(loyaltyCfg.maxRedeemPercent ?? 25)));
+    const maxAllowedDiscountPaise = Math.floor(
+      (totals.taxableAmountPaise * maxRedeemPercent) / 100,
+    );
+    const desiredDiscountPaise = Math.round(requestedRedeemPts * rupeesPerPoint * 100);
+    appliedLoyaltyDiscountPaise = Math.min(desiredDiscountPaise, maxAllowedDiscountPaise);
+    appliedLoyaltyPoints = requestedRedeemPts;
+
+    let remainingDisc = appliedLoyaltyDiscountPaise;
+    for (const item of items) {
+      if (remainingDisc <= 0) break;
+      const take = Math.min(remainingDisc, item.taxableAmountPaise);
+      if (take <= 0) continue;
+      item.discountAmountPaise += take;
+      item.taxableAmountPaise -= take;
+      const nextTax = multiplyDivide(item.taxableAmountPaise, item.gstRate, 100);
+      item.cgstAmountPaise =
+        payload.taxMode === "INTRA_STATE" ? Math.floor(nextTax / 2) : 0;
+      item.sgstAmountPaise =
+        payload.taxMode === "INTRA_STATE" ? nextTax - item.cgstAmountPaise : 0;
+      item.igstAmountPaise = payload.taxMode === "INTER_STATE" ? nextTax : 0;
+      item.totalAmountPaise = addAmounts(item.taxableAmountPaise, nextTax);
+      remainingDisc -= take;
+    }
+
+    for (const field of AMOUNT_FIELDS) {
+      totals[field] = items.reduce((acc, it) => addAmounts(acc, it[field]), 0);
+    }
+  }
+
   return {
     customerId: customer._id,
 
@@ -846,7 +900,31 @@ const calculateInvoice = async ({
     invoiceDate,
     dueDate,
 
-    currency: "INR",
+    currency: (() => {
+      const c = String(payload.currency || "INR").trim().toUpperCase();
+      return SUPPORTED_CURRENCIES.includes(c) ? c : "INR";
+    })(),
+
+    exchangeRate: (() => {
+      const c = String(payload.currency || "INR").trim().toUpperCase();
+      if (c === "INR") return 1;
+      const rate = Number(payload.exchangeRate || 1);
+      if (!Number.isFinite(rate) || rate <= 0) {
+        throw createError("Exchange rate must be a positive number for foreign currency invoices");
+      }
+      return Number(rate.toFixed(6));
+    })(),
+
+    foreignTotalAmount: (() => {
+      const c = String(payload.currency || "INR").trim().toUpperCase();
+      const rate = c === "INR" ? 1 : Number(payload.exchangeRate || 1);
+      if (!Number.isFinite(rate) || rate <= 0) return null;
+      return Number(((totals.totalAmountPaise / 100) / rate).toFixed(2));
+    })(),
+
+    loyaltyPointsRedeemed: appliedLoyaltyPoints,
+
+    loyaltyDiscountPaise: appliedLoyaltyDiscountPaise,
 
     paymentTerms:
       normalizeText(payload.paymentTerms) ||
@@ -1364,6 +1442,32 @@ const postInvoiceInTransaction = async (context) => {
     customerLedger.currentBalanceType === "DEBIT"
       ? customerLedger.currentBalance
       : 0;
+
+  const loyaltyCfg = tenant?.loyaltySettings || {};
+  if (loyaltyCfg.enabled) {
+    const redeemPts = Math.max(0, Math.floor(Number(invoice.loyaltyPointsRedeemed || 0)));
+    if (redeemPts > 0) {
+      if ((customer.loyaltyPoints || 0) < redeemPts) {
+        throw createError(
+          `Customer has only ${customer.loyaltyPoints || 0} loyalty points available to redeem`,
+          409,
+        );
+      }
+      customer.loyaltyPoints = Math.max(0, (customer.loyaltyPoints || 0) - redeemPts);
+      customer.totalRedeemedPoints = (customer.totalRedeemedPoints || 0) + redeemPts;
+    }
+
+    const ratePer100 = Number(loyaltyCfg.pointsPer100Rupees ?? 1);
+    const earnedPts =
+      ratePer100 > 0
+        ? Math.floor((Number(invoice.totalAmountPaise || 0) / 10000) * ratePer100)
+        : 0;
+    if (earnedPts > 0) {
+      customer.loyaltyPoints = (customer.loyaltyPoints || 0) + earnedPts;
+      customer.totalEarnedPoints = (customer.totalEarnedPoints || 0) + earnedPts;
+      invoice.loyaltyPointsEarned = earnedPts;
+    }
+  }
 
   await customer.save({
     session,
@@ -2100,7 +2204,6 @@ const getSalesInvoices = async (args) => {
 
   return {
     data,
-
     pagination: {
       page: currentPage,
       limit: pageLimit,

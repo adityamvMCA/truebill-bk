@@ -11,7 +11,7 @@ const respond = (message, run) => async (req, res, next) => {
   try {
     const invoice = await run({
       ...getRequestContext(req),
-      payload: req.validatedBody,
+      payload: req.validatedBody || req.body,
     });
 
     return res.status(200).json({
@@ -66,9 +66,15 @@ const exportPortalJson = async (req, res, next) => {
   }
 };
 
+const generateViaGsp = respond(
+  "E-way bill generated via GSP successfully",
+  service.generateViaGsp,
+);
+
 module.exports = {
   saveDetails,
   recordGenerated,
+  generateViaGsp,
   updateVehicle,
   extendValidity,
   cancelEwayBill,

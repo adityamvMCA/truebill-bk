@@ -7,6 +7,7 @@ const {
 const {
   getReadyTenantConnection,
 } = require("../../../tenancy/tenantConnectionManager");
+const { encryptTenantSecret } = require("../../../utils/tenantSecretCrypto");
 
 const LEDGER_FIELDS = [
   "outputCgstLedgerId",
@@ -94,6 +95,30 @@ const normalizePayload = (payload = {}) => {
     data[field] = value ? validateObjectId(value, field) : null;
   }
 
+  if (payload.gspIntegration && typeof payload.gspIntegration === "object") {
+    const gsp = payload.gspIntegration;
+    const provider = normalizeText(gsp.provider || "SANDBOX").toUpperCase();
+    const environment = normalizeText(gsp.environment || "SANDBOX").toUpperCase();
+    data.gspIntegration = {
+      enabled: Boolean(gsp.enabled),
+      provider: ["SANDBOX", "MASTERGST", "CLEARTAX", "CUSTOM"].includes(provider)
+        ? provider
+        : "SANDBOX",
+      environment: ["SANDBOX", "PRODUCTION"].includes(environment)
+        ? environment
+        : "SANDBOX",
+      baseUrl: normalizeText(gsp.baseUrl),
+      clientId: normalizeText(gsp.clientId),
+      username: normalizeText(gsp.username),
+    };
+    if (normalizeText(gsp.clientSecret)) {
+      data.gspIntegration._plainClientSecret = normalizeText(gsp.clientSecret);
+    }
+    if (normalizeText(gsp.password)) {
+      data.gspIntegration._plainPassword = normalizeText(gsp.password);
+    }
+  }
+
   const ids = LEDGER_FIELDS.map((field) => data[field]).filter(Boolean);
 
   if (new Set(ids.map(String)).size !== ids.length) {
@@ -118,13 +143,30 @@ const getTaxConfiguration = async ({ tenant }) => {
   const hasValidTenantGstin = GSTIN_REGEX.test(tenantGstin);
 
   return {
-    configuration,
+    configuration: sanitizeConfiguration(configuration),
     ledgers,
     tenantDefaults: {
       gstin: hasValidTenantGstin ? tenantGstin : "",
       stateCode: hasValidTenantGstin ? tenantGstin.slice(0, 2) : "",
     },
   };
+};
+
+const sanitizeConfiguration = (config) => {
+  if (!config) return null;
+  const obj = typeof config.toObject === "function" ? config.toObject() : { ...config };
+  const gsp = obj.gspIntegration || {};
+  obj.gspIntegration = {
+    enabled: Boolean(gsp.enabled),
+    provider: gsp.provider || "SANDBOX",
+    environment: gsp.environment || "SANDBOX",
+    baseUrl: gsp.baseUrl || "",
+    clientId: gsp.clientId || "",
+    username: gsp.username || "",
+    hasClientSecret: Boolean(gsp.clientSecretEnc),
+    hasPassword: Boolean(gsp.passwordEnc),
+  };
+  return obj;
 };
 
 const STANDARD_GST_LEDGERS = [
@@ -437,6 +479,20 @@ const saveTaxConfiguration = async ({
         tenantId,
       }).session(session);
 
+      if (data.gspIntegration) {
+        const prevGsp = existing?.gspIntegration || {};
+        const nextSecret = data.gspIntegration._plainClientSecret
+          ? encryptTenantSecret(data.gspIntegration._plainClientSecret)
+          : (prevGsp.clientSecretEnc || "");
+        const nextPass = data.gspIntegration._plainPassword
+          ? encryptTenantSecret(data.gspIntegration._plainPassword)
+          : (prevGsp.passwordEnc || "");
+        delete data.gspIntegration._plainClientSecret;
+        delete data.gspIntegration._plainPassword;
+        data.gspIntegration.clientSecretEnc = nextSecret;
+        data.gspIntegration.passwordEnc = nextPass;
+      }
+
       let action;
       let oldData = null;
 
@@ -473,7 +529,7 @@ const saveTaxConfiguration = async ({
       );
     });
 
-    return result;
+    return sanitizeConfiguration(result);
   } finally {
     await session.endSession();
   }

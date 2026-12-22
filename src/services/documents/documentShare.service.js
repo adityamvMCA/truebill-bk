@@ -27,6 +27,7 @@ const isRetryable = (e) =>
 
 /* Per-tenant WhatsApp credentials. Returns undefined to fall back to .env */
 const loadCreds = (settings) => {
+  if (settings?.useDefaultNumber) return undefined;
   const encrypted = settings?.whatsapp?.accessToken;
   if (!encrypted) return undefined;
   try {
@@ -144,8 +145,8 @@ const shareDocumentOnWhatsApp = async ({
       templateOverride?.headerType ||
       (template?.attachPdf || templateName.includes("pdf")
         ? "document"
-        : template?.hasImageHeader || templateName === "sales_invoice_bill_truebill"
-          ? "image"
+        : template?.hasImageHeader || templateName === "sales_invoice_bill_truebill" || templateName.endsWith("_truebill")
+          ? rule.headerType || "image"
           : rule.headerType || "image");
 
     let header;
@@ -193,6 +194,7 @@ const shareDocumentOnWhatsApp = async ({
     const urlButtonParams = useUrlButton ? [docToken] : [];
 
     let messageId;
+    let finalTemplateName = templateName;
     const bodyVariables = keys.map((k) => values[k]);
 
     try {
@@ -207,7 +209,7 @@ const shareDocumentOnWhatsApp = async ({
       });
       messageId = sent.messageId;
     } catch (sendErr) {
-      // Auto-recover if Meta reports parameter count mismatch (#132000) or unexpected url button
+      // Auto-recover if Meta reports parameter count mismatch (#132000) or missing module template (#132001)
       const details = sendErr?.meta?.error_data?.details || sendErr?.message || "";
       const match = details.match(/expected number of params \((\d+)\)/i);
       if (sendErr?.meta?.code === 132000 && match && match[1]) {
@@ -226,6 +228,21 @@ const shareDocumentOnWhatsApp = async ({
           creds,
         });
         messageId = retrySent.messageId;
+      } else if (
+        templateName !== "sales_invoice_bill_truebill" &&
+        (sendErr?.meta?.code === 132001 || /template name does not exist/i.test(sendErr?.message || ""))
+      ) {
+        finalTemplateName = process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+        const fallbackSent = await sendTemplate({
+          to,
+          templateName: finalTemplateName,
+          language,
+          bodyVariables,
+          header,
+          urlButtonParams: [docToken],
+          creds,
+        });
+        messageId = fallbackSent.messageId;
       } else {
         throw sendErr;
       }
@@ -235,13 +252,13 @@ const shareDocumentOnWhatsApp = async ({
     await MessageLog.create({
       ...logBase,
       to,
-      templateName,
+      templateName: finalTemplateName,
       status: "sent",
       providerMessageId: messageId,
       costPaise: Math.round(rate * 100),
     });
 
-    return { messageId, to, templateName };
+    return { messageId, to, templateName: finalTemplateName };
   } catch (error) {
     const willRetry = canRetry && isRetryable(error);
     if (error.statusCode !== 409 && !willRetry) {

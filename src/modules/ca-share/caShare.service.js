@@ -549,17 +549,23 @@ const sendCaWhatsApp = async ({ tenant, user, payload = {} }) => {
 
   if (
     settings?.mode === "business" &&
-    settings?.whatsapp?.phoneNumberId &&
-    settings?.whatsapp?.accessToken
+    (settings?.useDefaultNumber ||
+      (settings?.whatsapp?.phoneNumberId && settings?.whatsapp?.accessToken))
   ) {
     try {
+      const creds =
+        !settings?.useDefaultNumber &&
+        settings?.whatsapp?.phoneNumberId &&
+        settings?.whatsapp?.accessToken
+          ? {
+              phoneId: settings.whatsapp.phoneNumberId,
+              token: settings.whatsapp.accessToken,
+            }
+          : undefined;
       const res = await whatsapp.sendText({
         to: waNumber,
         text: messageText,
-        creds: {
-          phoneId: settings.whatsapp.phoneNumberId,
-          token: settings.whatsapp.accessToken,
-        },
+        ...(creds ? { creds } : {}),
       });
       deliveredViaApi = true;
       apiMessageId = res?.messageId || null;

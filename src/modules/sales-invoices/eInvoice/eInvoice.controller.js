@@ -48,8 +48,26 @@ const cancelEInvoice = async (req, res, next) => {
   }
 };
 
+const generateViaGsp = async (req, res, next) => {
+  try {
+    const invoice = await service.generateViaGsp({
+      tenant: req.tenant,
+      userId: req.user.userId,
+      invoiceNumber: req.validatedParams.invoiceNumber,
+    });
+    return res.status(200).json({
+      success: true,
+      message: "E-Invoice IRN generated via GSP successfully",
+      invoice,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   exportNicJson,
   recordGenerated,
+  generateViaGsp,
   cancelEInvoice,
 };

@@ -25,6 +25,7 @@ const formatSettingsResponse = (s) => {
     provider: s?.provider || "meta",
     businessNumber: s?.businessNumber || "",
     whatsappEnabled: s?.whatsappEnabled !== false,
+    useDefaultNumber: Boolean(s?.useDefaultNumber),
     whatsapp: { ...whatsapp, hasToken: Boolean(accessToken) },
     moduleRules: buildAllModuleRules(s),
     catalog: WHATSAPP_MODULE_CATALOG,
@@ -54,11 +55,18 @@ router.put("/", requirePermission("share.settings.manage"), async (req, res, nex
       for (const k of ["invoice", "reminder", "message"])
         rates[`rates.${ch}.${k}`] = num(b.rates?.[ch]?.[k], 0);
 
+    const existingSettings = await MessagingSettings.findOne({ tenantId: tid(req) }).lean();
+    const isDeveloper = req.user?.platformRole === "developer";
+    const useDefaultNumber = isDeveloper && typeof b.useDefaultNumber === "boolean"
+      ? b.useDefaultNumber
+      : Boolean(existingSettings?.useDefaultNumber);
+
     const $set = {
       mode: b.mode === "business" ? "business" : "manual",
       provider: String(b.provider || "meta"),
       businessNumber: String(b.businessNumber || ""),
       whatsappEnabled: b.whatsappEnabled !== false,
+      useDefaultNumber,
       ...rates,
     };
 
@@ -70,7 +78,7 @@ router.put("/", requirePermission("share.settings.manage"), async (req, res, nex
           enabled: incoming.enabled !== false,
           autoSend: Boolean(incoming.autoSend),
           templateName:
-            String(incoming.templateName || "").trim() || getDefaultTemplateName(),
+            String(incoming.templateName || "").trim() || getDefaultTemplateName(item.key),
           headerType: ["image", "document", "none"].includes(incoming.headerType)
             ? incoming.headerType
             : "image",

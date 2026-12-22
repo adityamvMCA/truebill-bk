@@ -23,6 +23,7 @@ const menuRoutes = require("./routes/menuRoutes");
 const appUpdateRoutes = require("./routes/appUpdateRoutes");
 const developerEmailRoutes = require("./routes/developerEmail.routes");
 const developerBackupRoutes = require("./routes/developerBackup.routes");
+const developerWhatsAppRoutes = require("./routes/developerWhatsApp.routes");
 const tenantBackupRoutes = require("./routes/tenantBackup.routes");
 const verifyToken = require("./middleware/authMiddleware");
 const { getPublicBackupStatus } = require("./services/backup/dbBackup.service");
@@ -79,6 +80,7 @@ const {
   data: publicDocumentData,
 } = require("./services/documents/publicDocument.controller");
 const webhook = require("./controllers/whatsappWebhook.controller");
+const razorpayGateway = require("./modules/payment-reminders/razorpayGateway.service");
 
 // BARCODE
 const barcodeRoutes = require("./modules/barcode/barcode.routes");
@@ -155,7 +157,14 @@ app.use(
   }),
 );
 
-app.use(express.json({ limit: "10mb" }));
+app.use(
+  express.json({
+    limit: "10mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
 app.use(
   express.urlencoded({
@@ -288,6 +297,7 @@ app.use("/api/menus", menuRoutes);
 app.use("/api/app-update", appUpdateRoutes);
 app.use("/api/developer/emails", developerEmailRoutes);
 app.use("/api/developer/backups", developerBackupRoutes);
+app.use("/api/developer/whatsapp", developerWhatsAppRoutes);
 app.use("/api/tenant-backup", tenantBackupRoutes);
 app.get("/api/backup-status", verifyToken, async (req, res, next) => {
   try {
@@ -358,6 +368,23 @@ app.post(
   "/api/webhooks/whatsapp",
   express.raw({ type: "*/*", limit: "2mb" }),
   webhook.receive,
+);
+app.post(
+  "/api/webhooks/razorpay",
+  express.raw({ type: "application/json", limit: "2mb" }),
+  async (req, res, next) => {
+    try {
+      const signature = req.headers["x-razorpay-signature"];
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
+      const result = await razorpayGateway.handleRazorpayWebhook({
+        rawBody,
+        signature,
+      });
+      return res.status(200).json({ success: true, ...result });
+    } catch (err) {
+      return next(err);
+    }
+  },
 );
 app.use("/api/share", require("./routes/share.routes"));
 app.use("/api/ca-share", require("./modules/ca-share/caShare.routes"));

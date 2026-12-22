@@ -47,10 +47,53 @@ const NOTIFICATION_MESSAGES = {
     NO_SALES: {
       title: "Evening Business Summary 📊",
       icon: "bar-chart",
-      priority: "LOW",
+      priority: "NORMAL",
       route: "/reports",
-      getMessage: () =>
-        `No sales recorded today so far. Don't worry! Review your pending quotes and follow up with customers to kickstart tomorrow's pipeline! 💪📋`,
+      getMessage: ({ yesterdaySalesFormatted } = {}) =>
+        `6:00 PM Summary: Today's sales: ₹0 (0 invoices)${yesterdaySalesFormatted && yesterdaySalesFormatted !== "0" ? ` vs Yesterday's ₹${yesterdaySalesFormatted}` : ""}. Review your pending quotes and follow up with customers to boost collections!`,
+    },
+  },
+
+  // --------------------------------------------------------------------------
+  // 1B. MORNING 12:00 AM GREETING + LAST WEEK SALES COMPARISON
+  // --------------------------------------------------------------------------
+  MORNING_GREETING: {
+    HIGH: {
+      title: "Good Morning! High Sales Alert ☀️📈",
+      icon: "trending-up",
+      priority: "HIGH",
+      route: "/reports",
+      getMessage: ({
+        businessName,
+        salesFormatted,
+        orderCount,
+        lastWeekAvgFormatted,
+        growthPercent,
+      }) =>
+        `Good Morning${businessName ? `, ${businessName}` : ""}! High sales performance: ₹${salesFormatted} (${orderCount} ${orderCount === 1 ? "invoice" : "invoices"}), UP ${growthPercent ? `+${growthPercent}% ` : ""}vs last week's ₹${lastWeekAvgFormatted}/day avg. Wishing you another great day ahead!`,
+    },
+    LOW: {
+      title: "Good Morning! Sales Update ☀️📉",
+      icon: "trending-down",
+      priority: "HIGH",
+      route: "/reports",
+      getMessage: ({
+        businessName,
+        salesFormatted,
+        orderCount,
+        lastWeekAvgFormatted,
+      }) =>
+        `Good Morning${businessName ? `, ${businessName}` : ""}! Sales stood at ₹${salesFormatted} (${orderCount} ${orderCount === 1 ? "invoice" : "invoices"}), lower than last week's ₹${lastWeekAvgFormatted}/day avg. Stay focused — today is a brand-new opportunity to grow!`,
+    },
+    BASELINE: {
+      title: "Good Morning from TrueBill ☀️",
+      icon: "bar-chart",
+      priority: "NORMAL",
+      route: "/reports",
+      getMessage: ({ businessName, salesFormatted, orderCount }) =>
+        Number(orderCount) > 0
+          ? `Good Morning${businessName ? `, ${businessName}` : ""}! Yesterday's sales: ₹${salesFormatted} (${orderCount} ${orderCount === 1 ? "invoice" : "invoices"}). Have a productive day ahead!`
+          : `Good Morning${businessName ? `, ${businessName}` : ""}! Sales: ₹0 so far. Wishing you a productive and successful business day ahead!`,
     },
   },
 

@@ -253,9 +253,39 @@ const salesInvoiceSchema = new mongoose.Schema(
 
     currency: {
       type: String,
-      enum: ["INR"],
+      enum: ["INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "JPY"],
       default: "INR",
       required: true,
+    },
+
+    exchangeRate: {
+      type: Number,
+      default: 1,
+      min: 0.0001,
+    },
+
+    foreignTotalAmount: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+
+    loyaltyPointsRedeemed: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    loyaltyDiscountPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    loyaltyPointsEarned: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
 
     paymentTerms: {
@@ -293,6 +323,22 @@ const salesInvoiceSchema = new mongoose.Schema(
     eInvoice: {
       type: eInvoiceSchema,
       default: () => ({}),
+    },
+
+    paymentLink: {
+      provider: { type: String, enum: ["RAZORPAY", null], default: null },
+      linkId: { type: String, trim: true, default: null },
+      shortUrl: { type: String, trim: true, default: null },
+      status: {
+        type: String,
+        enum: ["CREATED", "PARTIALLY_PAID", "PAID", "EXPIRED", "CANCELLED", null],
+        default: null,
+      },
+      amountPaise: { type: Number, default: 0 },
+      paymentId: { type: String, trim: true, default: null },
+      receiptNumber: { type: String, trim: true, default: null },
+      createdAt: { type: Date, default: null },
+      paidAt: { type: Date, default: null },
     },
 
     items: {

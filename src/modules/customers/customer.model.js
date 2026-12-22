@@ -85,6 +85,10 @@ const customerSchema = new mongoose.Schema(
     },
 
     receivableBalance: { type: Number, default: 0, min: 0 },
+
+    loyaltyPoints: { type: Number, default: 0, min: 0 },
+    totalEarnedPoints: { type: Number, default: 0, min: 0 },
+    totalRedeemedPoints: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true },
 );

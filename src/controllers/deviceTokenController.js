@@ -1,9 +1,32 @@
+const mongoose = require("mongoose");
 const DeviceToken = require("../models/DeviceToken");
+
+const resolveTokenContext = (req) => {
+  const userId = req.user?.userId || req.user?.id || req.user?._id;
+  const headerTenant =
+    req.headers?.["x-tenant-id"] || req.headers?.["x-selected-tenant-id"];
+  const rawTenant =
+    req.tenantId ||
+    (headerTenant && mongoose.isValidObjectId(headerTenant) ? headerTenant : null) ||
+    req.user?.tenantId ||
+    req.user?.primaryTenantId ||
+    null;
+  const tenantId =
+    rawTenant && mongoose.isValidObjectId(rawTenant) ? rawTenant : null;
+  return { tenantId, userId };
+};
 
 const registerDeviceToken = async (req, res, next) => {
   try {
-    const { tenantId, userId } = req.user;
+    const { tenantId, userId } = resolveTokenContext(req);
     const { token, platform, browser = null } = req.body;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authenticated user is required",
+      });
+    }
 
     if (!token) {
       return res.status(400).json({
@@ -23,7 +46,7 @@ const registerDeviceToken = async (req, res, next) => {
       { token },
       {
         $set: {
-          tenantId,
+          ...(tenantId ? { tenantId } : {}),
           userId,
           platform,
           browser,
@@ -49,13 +72,14 @@ const registerDeviceToken = async (req, res, next) => {
 
 const getDeviceTokens = async (req, res, next) => {
   try {
-    const { tenantId, userId } = req.user;
+    const { tenantId, userId } = resolveTokenContext(req);
 
-    const tokens = await DeviceToken.find({
-      tenantId,
+    const filter = {
       userId,
       isActive: true,
-    }).sort({ updatedAt: -1 });
+      ...(tenantId ? { tenantId } : {}),
+    };
+    const tokens = await DeviceToken.find(filter).sort({ updatedAt: -1 });
 
     return res.status(200).json({
       success: true,
@@ -68,13 +92,12 @@ const getDeviceTokens = async (req, res, next) => {
 
 const deactivateDeviceToken = async (req, res, next) => {
   try {
-    const { tenantId, userId } = req.user;
+    const { userId } = resolveTokenContext(req);
     const { id } = req.params;
 
     const deviceToken = await DeviceToken.findOneAndUpdate(
       {
         _id: id,
-        tenantId,
         userId,
       },
       {

@@ -22,6 +22,16 @@ const notificationPreferenceSchema = new mongoose.Schema(
       default: true,
     },
 
+    dailyStats: {
+      type: Boolean,
+      default: true,
+    },
+
+    salesInvoice: {
+      type: Boolean,
+      default: true,
+    },
+
     salesOrder: {
       type: Boolean,
       default: true,

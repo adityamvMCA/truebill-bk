@@ -9,7 +9,9 @@ const { sendMail } = require("../../services/mailer");
 const { sendText } = require("../../services/whatsapp");
 const { normalizePhone } = require("../../services/whatsapp.service");
 const MessagingSettings = require("../../models/MessagingSettings");
+const Tenant = require("../../models/Tenant");
 const { decrypt } = require("../../services/documents/secretBox");
+const { encryptTenantSecret } = require("../../utils/tenantSecretCrypto");
 const { resolveModuleRule } = require("../../services/documents/whatsappModuleCatalog");
 
 const createError = (message, statusCode = 400) => {
@@ -40,10 +42,15 @@ const sendTenantWhatsAppText = async ({ tenantId, to, text }) => {
   const settings = await MessagingSettings.findOne({ tenantId })
     .select("+whatsapp.accessToken")
     .lean();
-  const token = settings?.whatsapp?.accessToken
-    ? decrypt(settings.whatsapp.accessToken)
-    : process.env.WHATSAPP_TOKEN;
-  const phoneId = settings?.whatsapp?.phoneNumberId || process.env.PHONE_NUMBER_ID;
+  const useDefault = Boolean(settings?.useDefaultNumber);
+  const token =
+    !useDefault && settings?.whatsapp?.accessToken
+      ? decrypt(settings.whatsapp.accessToken)
+      : process.env.WHATSAPP_TOKEN;
+  const phoneId =
+    !useDefault && settings?.whatsapp?.phoneNumberId
+      ? settings.whatsapp.phoneNumberId
+      : process.env.PHONE_NUMBER_ID;
   const recipient = normalizePhone(to);
 
   if (token && phoneId) {
@@ -76,7 +83,7 @@ const sendTenantWhatsAppText = async ({ tenantId, to, text }) => {
 
 const getOverdueDashboard = async ({ tenant }) => {
   const { models, tenantId } = getModels(tenant);
-  const config =
+  const configRaw =
     (await models.PaymentReminderConfig.findOne({ tenantId }).lean()) || {
       upiId: tenant.upiId || "",
       upiPayeeName: tenant.companyName || tenant.name || "",
@@ -85,7 +92,31 @@ const getOverdueDashboard = async ({ tenant }) => {
       channels: ["EMAIL", "WHATSAPP"],
       messageTemplate:
         "Dear {{customerName}}, Invoice {{invoiceNumber}} for {{amount}} is overdue by {{daysOverdue}} day(s). Please arrange payment at the earliest. {{upiText}}",
+      razorpay: {},
     };
+
+  const config = {
+    ...configRaw,
+    razorpay: {
+      enabled: Boolean(configRaw?.razorpay?.enabled),
+      keyId: configRaw?.razorpay?.keyId || "",
+      hasKeySecret: Boolean(configRaw?.razorpay?.keySecretEnc),
+      hasWebhookSecret: Boolean(configRaw?.razorpay?.webhookSecretEnc),
+      defaultReceiptLedgerId: configRaw?.razorpay?.defaultReceiptLedgerId
+        ? String(configRaw.razorpay.defaultReceiptLedgerId)
+        : "",
+    },
+  };
+
+  const bankLedgers = await models.Ledger.find({
+    tenantId,
+    type: "BANK",
+    nature: "ASSET",
+    isActive: true,
+  })
+    .select("_id code name")
+    .sort({ code: 1 })
+    .lean();
 
   const now = new Date();
   const invoices = await models.SalesInvoice.find({
@@ -143,6 +174,7 @@ const getOverdueDashboard = async ({ tenant }) => {
       totalAmountPaise: inv.totalAmountPaise,
       outstandingAmountPaise: inv.outstandingAmountPaise,
       upiLink,
+      paymentLink: inv.paymentLink || null,
       lastReminder: lastLog,
     };
   });
@@ -154,6 +186,7 @@ const getOverdueDashboard = async ({ tenant }) => {
 
   return {
     config,
+    bankLedgers,
     overdueInvoices,
     logs: recentLogs,
     summary: {
@@ -167,29 +200,74 @@ const getOverdueDashboard = async ({ tenant }) => {
 
 const saveConfig = async ({ tenant, userId, payload }) => {
   const { models, tenantId } = getModels(tenant);
+  const existing = await models.PaymentReminderConfig.findOne({ tenantId }).lean();
   const milestones = Array.isArray(payload.milestones)
     ? payload.milestones.map((n) => Math.max(1, Math.floor(Number(n) || 0))).filter(Boolean)
-    : [3, 7, 15, 30];
+    : existing?.milestones || [3, 7, 15, 30];
   const channels = Array.isArray(payload.channels)
     ? payload.channels.filter((c) => ["EMAIL", "WHATSAPP"].includes(c))
-    : ["EMAIL", "WHATSAPP"];
+    : existing?.channels || ["EMAIL", "WHATSAPP"];
 
-  return models.PaymentReminderConfig.findOneAndUpdate(
+  const prevRz = existing?.razorpay || {};
+  const rzPayload = payload.razorpay || {};
+  const razorpayUpdate =
+    payload.razorpay && typeof payload.razorpay === "object"
+      ? {
+          enabled: Boolean(rzPayload.enabled),
+          keyId: String(rzPayload.keyId ?? prevRz.keyId ?? "").trim(),
+          keySecretEnc: String(rzPayload.keySecret || "").trim()
+            ? encryptTenantSecret(String(rzPayload.keySecret).trim())
+            : (prevRz.keySecretEnc || ""),
+          webhookSecretEnc: String(rzPayload.webhookSecret || "").trim()
+            ? encryptTenantSecret(String(rzPayload.webhookSecret).trim())
+            : (prevRz.webhookSecretEnc || ""),
+          defaultReceiptLedgerId:
+            rzPayload.defaultReceiptLedgerId !== undefined
+              ? mongoose.isObjectIdOrHexString(rzPayload.defaultReceiptLedgerId)
+                ? rzPayload.defaultReceiptLedgerId
+                : null
+              : prevRz.defaultReceiptLedgerId || null,
+        }
+      : prevRz;
+
+  const updated = await models.PaymentReminderConfig.findOneAndUpdate(
     { tenantId },
     {
       $set: {
-        upiId: String(payload.upiId || "").trim(),
-        upiPayeeName: String(payload.upiPayeeName || "").trim(),
-        autoEnabled: Boolean(payload.autoEnabled),
+        upiId:
+          payload.upiId !== undefined
+            ? String(payload.upiId || "").trim()
+            : existing?.upiId ?? String(tenant.upi || tenant.upiId || "").trim(),
+        upiPayeeName:
+          payload.upiPayeeName !== undefined
+            ? String(payload.upiPayeeName || "").trim()
+            : existing?.upiPayeeName ?? String(tenant.businessName || tenant.companyName || tenant.name || "").trim(),
+        autoEnabled:
+          payload.autoEnabled !== undefined
+            ? Boolean(payload.autoEnabled)
+            : Boolean(existing?.autoEnabled),
         milestones: milestones.length ? milestones : [3, 7, 15, 30],
         channels: channels.length ? channels : ["EMAIL"],
-        messageTemplate: String(payload.messageTemplate || "").trim() ||
-          "Dear {{customerName}}, Invoice {{invoiceNumber}} for {{amount}} is overdue by {{daysOverdue}} day(s). Please arrange payment at the earliest. {{upiText}}",
+        messageTemplate:
+          payload.messageTemplate !== undefined
+            ? String(payload.messageTemplate || "").trim() ||
+              "Dear {{customerName}}, Invoice {{invoiceNumber}} for {{amount}} is overdue by {{daysOverdue}} day(s). Please arrange payment at the earliest. {{upiText}}"
+            : existing?.messageTemplate ||
+              "Dear {{customerName}}, Invoice {{invoiceNumber}} for {{amount}} is overdue by {{daysOverdue}} day(s). Please arrange payment at the earliest. {{upiText}}",
+        razorpay: razorpayUpdate,
         updatedBy: userId,
       },
     },
     { upsert: true, new: true },
   );
+
+  if (payload.razorpay && typeof payload.razorpay === "object") {
+    await Tenant.findByIdAndUpdate(tenantId, {
+      $set: { "razorpaySettings.enabled": Boolean(razorpayUpdate.enabled) },
+    }).catch(() => {});
+  }
+
+  return updated;
 };
 
 const renderReminderMessage = ({ template, inv, customerName, daysOverdue, upiLink }) => {
@@ -236,6 +314,8 @@ const sendSingleReminder = async ({
     amountPaise: inv.outstandingAmountPaise,
     invoiceNumber: inv.invoiceNumber,
   });
+  const gatewayUrl = inv.paymentLink?.shortUrl || "";
+  const effectivePayLink = gatewayUrl || upiLink;
 
   const bodyText =
     String(customMessage || "").trim() ||
@@ -244,7 +324,7 @@ const sendSingleReminder = async ({
       inv,
       customerName,
       daysOverdue,
-      upiLink,
+      upiLink: effectivePayLink,
     });
 
   const ch = String(channel || "EMAIL").toUpperCase();

@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const { getTenantAccountingModels } = require("../../../tenancy/tenantAccountingModels");
 const { getReadyTenantConnection } = require("../../../tenancy/tenantConnectionManager");
+const { generateIrnViaGsp } = require("../../../services/documents/gspGateway.service");
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const IRN_REGEX = /^[a-fA-F0-9]{64}$/;
@@ -268,8 +269,36 @@ const cancelEInvoice = async ({ tenant, userId, invoiceNumber, payload = {} }) =
   return invoice.toObject();
 };
 
+const generateViaGsp = async ({ tenant, userId, invoiceNumber }) => {
+  const { invoice, models, tenantId } = await resolveInvoice({ tenant, invoiceNumber });
+  if (invoice.eInvoice?.status === "GENERATED") {
+    throw createError("An active E-Invoice IRN is already generated for this invoice", 409);
+  }
+  const { payload } = await exportNicJson({ tenant, invoiceNumber });
+  const generated = await generateIrnViaGsp({
+    tenant,
+    models,
+    tenantId,
+    nicPayload: payload,
+    invoice: invoice.toObject(),
+  });
+  return recordGenerated({
+    tenant,
+    userId,
+    invoiceNumber,
+    payload: {
+      source: "GSP",
+      irn: generated.irn,
+      ackNumber: generated.ackNumber,
+      ackDate: generated.ackDate,
+      signedQrCode: generated.signedQrCode,
+    },
+  });
+};
+
 module.exports = {
   exportNicJson,
   recordGenerated,
+  generateViaGsp,
   cancelEInvoice,
 };

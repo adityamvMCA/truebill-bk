@@ -26,6 +26,7 @@ module.exports = mongoose.model(
       provider: { type: String, default: "meta" },
       businessNumber: String,
       whatsappEnabled: { type: Boolean, default: true },
+      useDefaultNumber: { type: Boolean, default: false },
       whatsapp: {
         phoneNumberId: { type: String, trim: true, default: "" },
         accessToken: { type: String, select: false, default: "" },

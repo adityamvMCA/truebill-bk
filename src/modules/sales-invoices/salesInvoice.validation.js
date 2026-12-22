@@ -69,6 +69,16 @@ const editableFields = {
     .allow("", null),
 
   warehouseId: objectId.allow("", null),
+
+  currency: Joi.string()
+    .trim()
+    .uppercase()
+    .valid("INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "JPY")
+    .default("INR"),
+
+  exchangeRate: Joi.number().positive().max(100000).default(1),
+
+  redeemLoyaltyPoints: Joi.number().integer().min(0).max(10000000).default(0),
 };
 
 const createSalesInvoiceSchema = Joi.object({
@@ -139,6 +149,12 @@ const createQuickBillSchema = Joi.object({
   requestId: Joi.string().trim().uuid({ version: ["uuidv4"] }),
 
   items: editableFields.items,
+
+  currency: editableFields.currency,
+
+  exchangeRate: editableFields.exchangeRate,
+
+  redeemLoyaltyPoints: editableFields.redeemLoyaltyPoints,
 
   notes: optionalText,
 }).unknown(false);

@@ -38,8 +38,8 @@ module.exports = {
   messageKind:        'message',   // uses the "message" rate key in MessagingSettings
   permission:         'salesOrder.view',
 
-  /* Re-use the same approved WhatsApp template as invoices */
-  whatsappTemplate:   'sales_invoice_bill_truebill',
+  /* Real approved Sales Order WhatsApp template */
+  whatsappTemplate:   'sales_order_bill_truebill',
 
   /*
    * Variable keys must match the order of {{1}}, {{2}}, ... in the template.

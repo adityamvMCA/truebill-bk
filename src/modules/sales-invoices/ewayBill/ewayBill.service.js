@@ -9,6 +9,7 @@ const {
 } = require("../../../tenancy/tenantConnectionManager");
 
 const rules = require("./ewayBill.rules");
+const { generateEwayViaGsp } = require("../../../services/documents/gspGateway.service");
 
 const DETAIL_FIELDS = [
   "distanceKm",
@@ -442,7 +443,7 @@ const recordGenerated = async (args) =>
     const oldData = snapshot(invoice);
 
     ewb.status = "GENERATED";
-    ewb.source = "MANUAL";
+    ewb.source = payload.source === "GSP" ? "GSP" : "MANUAL";
     ewb.ewbNumber = payload.ewbNumber;
     ewb.ewbDate = ewbDate;
     ewb.validUntil = validUntil;
@@ -645,10 +646,42 @@ const cancelEwayBill = async (args) =>
     return invoice.toObject();
   });
 
+const generateViaGsp = async (args) => {
+  const { payload: portalPayload } = await exportPortalJson(args);
+  const context = resolveContext(args);
+  const invoice = await context.models.SalesInvoice.findOne({
+    tenantId: context.tenantId,
+    invoiceNumber: normalizeCode(args.invoiceNumber),
+    isDeleted: false,
+  }).lean();
+
+  const generated = await generateEwayViaGsp({
+    tenant: context.tenant,
+    models: context.models,
+    tenantId: context.tenantId,
+    ewbPayload: portalPayload,
+    invoice,
+  });
+
+  return recordGenerated({
+    ...args,
+    payload: {
+      version: args.payload?.version ?? invoice?.__v,
+      ewbNumber: generated.ewbNumber,
+      ewbDate: new Date(generated.ewbDate || Date.now()).toISOString(),
+      validUntil: generated.validUntil
+        ? new Date(generated.validUntil).toISOString()
+        : undefined,
+      source: "GSP",
+    },
+  });
+};
+
 module.exports = {
   saveDetails,
   exportPortalJson,
   recordGenerated,
+  generateViaGsp,
   updateVehicle,
   extendValidity,
   cancelEwayBill,
