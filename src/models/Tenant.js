@@ -130,6 +130,18 @@ const schema = new mongoose.Schema(
       enabled: { type: Boolean, default: false },
     },
 
+    pageShortcuts: {
+      type: [
+        {
+          _id: false,
+          route: { type: String, required: true, trim: true, maxlength: 140 },
+          shortcut: { type: String, required: true, trim: true, maxlength: 40 },
+          label: { type: String, default: "", trim: true, maxlength: 80 },
+        },
+      ],
+      default: [],
+    },
+
     status: {
       type: String,
 

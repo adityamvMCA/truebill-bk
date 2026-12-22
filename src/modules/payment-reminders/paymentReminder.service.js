@@ -85,8 +85,8 @@ const getOverdueDashboard = async ({ tenant }) => {
   const { models, tenantId } = getModels(tenant);
   const configRaw =
     (await models.PaymentReminderConfig.findOne({ tenantId }).lean()) || {
-      upiId: tenant.upiId || "",
-      upiPayeeName: tenant.companyName || tenant.name || "",
+      upiId: tenant.upi || tenant.upiId || "",
+      upiPayeeName: tenant.businessName || tenant.companyName || tenant.name || "",
       autoEnabled: false,
       milestones: [3, 7, 15, 30],
       channels: ["EMAIL", "WHATSAPP"],
@@ -155,8 +155,8 @@ const getOverdueDashboard = async ({ tenant }) => {
       Math.floor((now.getTime() - new Date(inv.dueDate).getTime()) / 86400000),
     );
     const upiLink = buildUpiLink({
-      upiId: config.upiId,
-      payeeName: config.upiPayeeName || tenant.companyName || tenant.name,
+      upiId: config.upiId || tenant.upi || tenant.upiId || "",
+      payeeName: config.upiPayeeName || tenant.businessName || tenant.companyName || tenant.name,
       amountPaise: inv.outstandingAmountPaise,
       invoiceNumber: inv.invoiceNumber,
     });
@@ -309,8 +309,8 @@ const sendSingleReminder = async ({
   );
   const customerName = cust?.customerName || inv.customerName;
   const upiLink = buildUpiLink({
-    upiId: config?.upiId || tenant.upiId || "",
-    payeeName: config?.upiPayeeName || tenant.companyName || tenant.name,
+    upiId: config?.upiId || tenant.upi || tenant.upiId || "",
+    payeeName: config?.upiPayeeName || tenant.businessName || tenant.companyName || tenant.name,
     amountPaise: inv.outstandingAmountPaise,
     invoiceNumber: inv.invoiceNumber,
   });

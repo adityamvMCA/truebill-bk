@@ -32,10 +32,10 @@ const validateBarcode = (raw) => {
   return { code, type };
 };
 
-// fields the scanner / sales order needs from a product
+// fields the scanner / sales order / purchase bill needs from a product
 const PRODUCT_FIELDS = {
-  name: 1, productCode: 1, type: 1, unit: 1,
-  salePrice: 1, purchasePrice: 1, gstRate: 1, status: 1, barcode: 1,
+  name: 1, productCode: 1, type: 1, unit: 1, hsnSacCode: 1,
+  salePrice: 1, purchasePrice: 1, mrp: 1, gstRate: 1, status: 1, barcode: 1, trackInventory: 1,
 };
 
 /* ---- lookup: single indexed read, projection only ---- */

@@ -1279,6 +1279,7 @@ const updateTenant = async (req, res) => {
       defaultCurrency,
       loyaltySettings,
       razorpaySettings,
+      pageShortcuts,
     } = req.body;
 
     if (businessName !== undefined && !String(businessName).trim()) {
@@ -1385,6 +1386,51 @@ const updateTenant = async (req, res) => {
       tenant.razorpaySettings = {
         enabled: Boolean(razorpaySettings.enabled),
       };
+    }
+
+    if (pageShortcuts !== undefined) {
+      if (!Array.isArray(pageShortcuts)) {
+        return res.status(400).json({
+          success: false,
+          message: "pageShortcuts must be an array",
+        });
+      }
+
+      const seenKeys = new Set();
+      const seenRoutes = new Set();
+      const cleaned = [];
+
+      for (const entry of pageShortcuts.slice(0, 40)) {
+        const route = String(entry?.route || "").trim();
+        const shortcut = String(entry?.shortcut || "").trim();
+        const label = String(entry?.label || "").trim().slice(0, 80);
+        if (!route || !shortcut) continue;
+        if (!route.startsWith("/") || route.length > 140) {
+          return res.status(400).json({
+            success: false,
+            message: `Invalid shortcut route: ${route}`,
+          });
+        }
+        if (shortcut.length > 40) {
+          return res.status(400).json({
+            success: false,
+            message: `Shortcut too long: ${shortcut}`,
+          });
+        }
+        const keyNorm = shortcut.toUpperCase();
+        if (seenKeys.has(keyNorm)) {
+          return res.status(400).json({
+            success: false,
+            message: `Duplicate shortcut key: ${shortcut}`,
+          });
+        }
+        if (seenRoutes.has(route)) continue;
+        seenKeys.add(keyNorm);
+        seenRoutes.add(route);
+        cleaned.push({ route, shortcut, label });
+      }
+
+      tenant.pageShortcuts = cleaned;
     }
 
     await tenant.save();

@@ -47,7 +47,7 @@ const publicUser = (user) => ({
 const getTenantForAuth = async (tenantId) => {
   return Tenant.findById(tenantId)
     .select(
-      "businessName clientCode status isActive subscriptionPlan subscriptionStart subscriptionEnd features limits",
+      "businessName clientCode status isActive subscriptionPlan subscriptionStart subscriptionEnd features limits pageShortcuts",
     )
     .lean();
 };
@@ -220,6 +220,7 @@ const completeUserLogin = async (
             status: tenant.status,
             subscriptionPlan: tenant.subscriptionPlan,
             subscriptionEnd: tenant.subscriptionEnd,
+            pageShortcuts: Array.isArray(tenant.pageShortcuts) ? tenant.pageShortcuts : [],
           }
         : null,
       businesses,
@@ -332,6 +333,7 @@ const me = async (req, res) => {
               status: tenant.status,
               subscriptionPlan: tenant.subscriptionPlan,
               subscriptionEnd: tenant.subscriptionEnd,
+              pageShortcuts: Array.isArray(tenant.pageShortcuts) ? tenant.pageShortcuts : [],
             }
           : null,
         businesses,
