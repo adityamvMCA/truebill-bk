@@ -48,7 +48,7 @@ const renderDocumentPdf = async ({ tenantId, docType, ref }) => {
   if (!process.env.FRONTEND_URL) throw new Error("FRONTEND_URL is missing");
 
   const token = createDocToken({ tenantId, docType, ref, ttlMinutes: 10 });
-  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}`;
+  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}?render=pdf`;
 
   await acquire();
   let page;
@@ -117,7 +117,7 @@ const renderDocumentImage = async ({ tenantId, docType, ref }) => {
   if (!process.env.FRONTEND_URL) throw new Error("FRONTEND_URL is missing");
 
   const token = createDocToken({ tenantId, docType, ref, ttlMinutes: 10 });
-  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}`;
+  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}?render=pdf`;
 
   await acquire();
   let page;
