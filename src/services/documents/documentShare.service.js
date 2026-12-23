@@ -149,6 +149,34 @@ const shareDocumentOnWhatsApp = async ({
     const templateName = templateOverride?.name || template?.name || desiredTemplateName;
     const language = templateOverride?.language || rule.language || template?.language || "en";
 
+    const buildHeader = async (kind) => {
+      if (kind === "document") {
+        const pdf = await renderDocumentPdf({ tenantId, docType, ref: number });
+        const filename = def.filename(doc);
+        const mediaId = await uploadMedia({ buffer: pdf, filename, creds });
+        return { type: "document", id: mediaId, filename };
+      }
+      if (kind === "image") {
+        try {
+          const imgBuffer = await renderDocumentImage({ tenantId, docType, ref: number });
+          const mediaId = await uploadMedia({
+            buffer: imgBuffer,
+            filename: `${def.number(doc)}.jpg`,
+            mimeType: "image/jpeg",
+            creds,
+          });
+          return { type: "image", id: mediaId };
+        } catch (err) {
+          console.warn("[share] screenshot failed, falling back to link:", err.message);
+          return {
+            type: "image",
+            link: tenant?.logo || "https://truebill.trustiqtech.com/assets/bill-header.png",
+          };
+        }
+      }
+      return undefined;
+    };
+
     const configuredHeaderType =
       templateOverride?.headerType ||
       (template?.attachPdf || templateName.includes("pdf")
@@ -157,30 +185,16 @@ const shareDocumentOnWhatsApp = async ({
           ? rule.headerType || "image"
           : rule.headerType || "image");
 
-    let header;
-    if (configuredHeaderType === "document") {
-      const pdf = await renderDocumentPdf({ tenantId, docType, ref: number });
-      const filename = def.filename(doc);
-      const mediaId = await uploadMedia({ buffer: pdf, filename, creds });
-      header = { type: "document", id: mediaId, filename };
-    } else if (configuredHeaderType === "image") {
-      try {
-        const imgBuffer = await renderDocumentImage({ tenantId, docType, ref: number });
-        const mediaId = await uploadMedia({
-          buffer: imgBuffer,
-          filename: `${def.number(doc)}.jpg`,
-          mimeType: "image/jpeg",
-          creds,
-        });
-        header = { type: "image", id: mediaId };
-      } catch (err) {
-        console.warn("[share] screenshot failed, falling back to link:", err.message);
-        header = {
-          type: "image",
-          link: tenant?.logo || "https://truebill.trustiqtech.com/assets/bill-header.png",
-        };
+    const headerCache = {};
+    const getHeader = async (kind) => {
+      if (!kind || kind === "none") return undefined;
+      if (!headerCache[kind]) {
+        headerCache[kind] = await buildHeader(kind);
       }
-    }
+      return headerCache[kind];
+    };
+
+    const header = await getHeader(configuredHeaderType);
 
     let docToken = "";
     try {
@@ -195,15 +209,26 @@ const shareDocumentOnWhatsApp = async ({
     }
 
     const useUrlButton =
-      templateName === "sales_invoice_bill_truebill" ||
-      templateName.endsWith("_truebill") ||
       templateOverride?.hasUrlButton === true ||
-      template?.hasUrlButton === true;
+      template?.hasUrlButton === true ||
+      ((templateName === "sales_invoice_bill_truebill" ||
+        templateName.endsWith("_truebill")) &&
+        templateName !== "sales_order_bill_truebill");
     const urlButtonParams = useUrlButton ? [docToken] : [];
 
     let messageId;
     let finalTemplateName = templateName;
-    const bodyVariables = keys.map((k) => values[k]);
+    const isBuiltInTruebillTpl =
+      templateName === "sales_invoice_bill_truebill" || templateName.endsWith("_truebill");
+    const effectiveKeys = isBuiltInTruebillTpl && keys.length !== 5 ? def.defaultVariableKeys : keys;
+    const bodyVariables = effectiveKeys.map((k) => values[k]);
+
+    const fitVariables = (vars, count) => {
+      const adjusted = [...vars];
+      while (adjusted.length < count) adjusted.push("-");
+      if (adjusted.length > count) adjusted.length = count;
+      return adjusted;
+    };
 
     try {
       const sent = await sendTemplate({
@@ -217,36 +242,120 @@ const shareDocumentOnWhatsApp = async ({
       });
       messageId = sent.messageId;
     } catch (sendErr) {
-      // Auto-recover if Meta reports parameter count mismatch (#132000) or missing module template (#132001)
       const details = sendErr?.meta?.error_data?.details || sendErr?.message || "";
+      const errCode = sendErr?.meta?.code;
+      const isParamIssue = [132000, 132018, 131008, 131009].includes(errCode) ||
+        /param|header|button/i.test(details);
       const match = details.match(/expected number of params \((\d+)\)/i);
-      if (sendErr?.meta?.code === 132000 && match && match[1]) {
-        const expectedCount = parseInt(match[1], 10);
-        const adjusted = [...bodyVariables];
-        while (adjusted.length < expectedCount) adjusted.push("-");
-        if (adjusted.length > expectedCount) adjusted.length = expectedCount;
 
-        const retrySent = await sendTemplate({
-          to,
-          templateName,
-          language,
-          bodyVariables: adjusted,
-          header,
-          urlButtonParams,
-          creds,
-        });
-        messageId = retrySent.messageId;
+      if (isParamIssue) {
+        let recovered = null;
+        let nextVars = match && match[1] ? fitVariables(bodyVariables, parseInt(match[1], 10)) : bodyVariables;
+        let nextBtn =
+          errCode === 132018 || /does not contain button/i.test(details)
+            ? []
+            : /button/i.test(details) && urlButtonParams.length === 0
+              ? [docToken]
+              : urlButtonParams;
+
+        let candidateHeaders = [header];
+        if (/header/i.test(details) || /format/i.test(details) || /image/i.test(details) || !match) {
+          if (/image/i.test(details) && configuredHeaderType !== "image") {
+            candidateHeaders = [await getHeader("image"), header, undefined];
+          } else if (/document/i.test(details) && configuredHeaderType !== "document") {
+            candidateHeaders = [await getHeader("document"), header, undefined];
+          } else if (/does not contain header|unexpected header|no header/i.test(details)) {
+            candidateHeaders = [undefined];
+          } else {
+            candidateHeaders = [
+              header,
+              configuredHeaderType !== "image" ? await getHeader("image") : undefined,
+              undefined,
+            ];
+          }
+        }
+
+        const btnCandidates =
+          nextBtn.length !== urlButtonParams.length
+            ? [nextBtn]
+            : [urlButtonParams, urlButtonParams.length ? [] : [docToken]];
+
+        for (const h of candidateHeaders) {
+          if (recovered) break;
+          for (const b of btnCandidates) {
+            try {
+              const retrySent = await sendTemplate({
+                to,
+                templateName,
+                language,
+                bodyVariables: nextVars,
+                header: h,
+                urlButtonParams: b,
+                creds,
+              });
+              recovered = retrySent;
+              break;
+            } catch (retryErr) {
+              const rDetails = retryErr?.meta?.error_data?.details || retryErr?.message || "";
+              const rMatch = rDetails.match(/expected number of params \((\d+)\)/i);
+              if (rMatch && rMatch[1]) {
+                nextVars = fitVariables(bodyVariables, parseInt(rMatch[1], 10));
+                try {
+                  recovered = await sendTemplate({
+                    to,
+                    templateName,
+                    language,
+                    bodyVariables: nextVars,
+                    header: h,
+                    urlButtonParams: b,
+                    creds,
+                  });
+                  break;
+                } catch {
+                  /* continue trying candidate combos */
+                }
+              }
+            }
+          }
+        }
+
+        if (recovered) {
+          messageId = recovered.messageId;
+        } else if (templateName !== "sales_invoice_bill_truebill") {
+          // Final fallback to verified sales_invoice_bill_truebill structure
+          finalTemplateName =
+            process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+          const stdKeys = ["customerName", "invoiceNumber", "amountNumber", "companyName", "contact"];
+          const stdVars = stdKeys.map((k, idx) => values[k] ?? bodyVariables[idx] ?? "-");
+          const fallbackHeader = await getHeader("image");
+          const fallbackSent = await sendTemplate({
+            to,
+            templateName: finalTemplateName,
+            language: "en",
+            bodyVariables: stdVars,
+            header: fallbackHeader,
+            urlButtonParams: [docToken],
+            creds,
+          });
+          messageId = fallbackSent.messageId;
+        } else {
+          throw sendErr;
+        }
       } else if (
         templateName !== "sales_invoice_bill_truebill" &&
-        (sendErr?.meta?.code === 132001 || /template name does not exist/i.test(sendErr?.message || ""))
+        (errCode === 132001 || /template name does not exist/i.test(sendErr?.message || ""))
       ) {
-        finalTemplateName = process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+        finalTemplateName =
+          process.env.WHATSAPP_SALES_INVOICE_TEMPLATE || "sales_invoice_bill_truebill";
+        const stdKeys = ["customerName", "invoiceNumber", "amountNumber", "companyName", "contact"];
+        const stdVars = stdKeys.map((k, idx) => values[k] ?? bodyVariables[idx] ?? "-");
+        const fallbackHeader = await getHeader("image");
         const fallbackSent = await sendTemplate({
           to,
           templateName: finalTemplateName,
-          language,
-          bodyVariables,
-          header,
+          language: "en",
+          bodyVariables: stdVars,
+          header: fallbackHeader,
           urlButtonParams: [docToken],
           creds,
         });

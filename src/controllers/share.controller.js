@@ -522,8 +522,17 @@ exports.send = wrap(async (req, res) => {
         name: customTpl.name,
         language: customTpl.language || "en",
         variableKeys: customTpl.variableKeys || [],
-        headerType: customTpl.attachPdf || customTpl.name?.includes("pdf") ? "document" : "image",
-        hasUrlButton: customTpl.name === "sales_invoice_bill_truebill",
+        headerType:
+          customTpl.attachPdf || customTpl.name?.includes("pdf")
+            ? "document"
+            : customTpl.hasImageHeader || customTpl.name?.endsWith("_truebill")
+              ? "image"
+              : "none",
+        hasUrlButton:
+          customTpl.hasUrlButton === true ||
+          ((customTpl.name === "sales_invoice_bill_truebill" ||
+            customTpl.name?.endsWith("_truebill")) &&
+            customTpl.name !== "sales_order_bill_truebill"),
       };
     }
 

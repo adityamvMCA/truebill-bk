@@ -103,12 +103,18 @@ module.exports = {
     }
 
     const companyName = tenant?.businessName || tenant?.companyName || tenant?.name || "TrustIQ Tech";
-    const companyPhone = tenant?.phone || tenant?.mobile || tenant?.businessPhone || process.env.BUSINESS_PHONE || "";
+    const companyPhone =
+      tenant?.phone ||
+      tenant?.mobile ||
+      tenant?.businessPhone ||
+      process.env.BUSINESS_PHONE ||
+      process.env.DEFAULT_WHATSAPP_NUMBER ||
+      companyName;
     const cleanAmount = String(Math.round((Number(doc.totalAmountPaise) || 0) / 100));
 
     return {
-      customerName: doc.customerName,
-      invoiceNumber: doc.invoiceNumber,
+      customerName: doc.customerName || "Customer",
+      invoiceNumber: doc.invoiceNumber || "INV",
       amount: inr(doc.totalAmountPaise),
       amountNumber: cleanAmount,
       outstanding: inr(doc.outstandingAmountPaise),
