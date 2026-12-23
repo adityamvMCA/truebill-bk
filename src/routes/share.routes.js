@@ -11,6 +11,7 @@ const router = express.Router();
 router.use(verifyToken, resolveTenant);
 
 router.post("/send", share.send);
+router.post("/log-manual", share.logManual);
 router.get("/stats", share.stats);
 router.get("/logs", share.logs);
 

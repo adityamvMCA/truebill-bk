@@ -41,18 +41,32 @@ const publicUser = (user) => ({
   clientCode: user.clientCode,
   developerCode: user.developerCode,
   hasCustomPermissions: Boolean(user.hasCustomPermissions),
+  tourCompleted: Boolean(user.tourCompleted),
   permissions: getEffectiveUserPermissions(user),
 });
 
-const getTenantForAuth = async (tenantId) => {
-  return Tenant.findById(tenantId)
-    .select(
-      "businessName clientCode status isActive subscriptionPlan subscriptionStart subscriptionEnd features limits pageShortcuts",
-    )
-    .lean();
+const TENANT_AUTH_SELECT =
+  "businessName clientCode status isActive subscriptionPlan subscriptionStart subscriptionEnd features limits pageShortcuts";
+
+const getTenantForAuth = async (tenantId, clientCode = null) => {
+  if (tenantId) {
+    const byId = await Tenant.findById(tenantId)
+      .select(TENANT_AUTH_SELECT)
+      .lean();
+    if (byId) return byId;
+  }
+
+  const cleanCode = String(clientCode || "").trim().toUpperCase();
+  if (cleanCode) {
+    return Tenant.findOne({ clientCode: cleanCode, isActive: { $ne: false } })
+      .select(TENANT_AUTH_SELECT)
+      .lean();
+  }
+
+  return null;
 };
 
-const getAccessibleTenants = async (userId, userTenantId) => {
+const getAccessibleTenants = async (userId, userTenantId, fallbackClientCode = null) => {
   try {
     const resolved = await findUserByIdAcrossDbs(userId, userTenantId, { lean: true });
     const user = resolved?.user;
@@ -60,7 +74,7 @@ const getAccessibleTenants = async (userId, userTenantId) => {
 
     const isPlatform = ["developer", "support"].includes(user.platformRole);
     if (isPlatform) {
-      const list = await Tenant.find({ isActive: true })
+      const list = await Tenant.find({ isActive: { $ne: false } })
         .select("businessName businessType clientCode status subscriptionPlan subscriptionEnd")
         .sort({ businessName: 1 })
         .limit(20)
@@ -77,12 +91,29 @@ const getAccessibleTenants = async (userId, userTenantId) => {
 
     // Non-admin employees only get their single assigned company
     if (user.role !== "admin") {
-      const assigned = await Tenant.findOne({
-        _id: user.tenantId || userTenantId,
-        isActive: true,
-      })
-        .select("businessName businessType clientCode status subscriptionPlan subscriptionEnd parentTenantId")
-        .lean();
+      let assigned = null;
+      const candidateTenantId = user.tenantId || userTenantId || resolved?.tenant?._id;
+      if (candidateTenantId) {
+        assigned = await Tenant.findOne({
+          _id: candidateTenantId,
+          isActive: { $ne: false },
+        })
+          .select("businessName businessType clientCode status subscriptionPlan subscriptionEnd parentTenantId")
+          .lean();
+      }
+      if (!assigned) {
+        const cleanCode = String(user.clientCode || fallbackClientCode || resolved?.tenant?.clientCode || "")
+          .trim()
+          .toUpperCase();
+        if (cleanCode) {
+          assigned = await Tenant.findOne({
+            clientCode: cleanCode,
+            isActive: { $ne: false },
+          })
+            .select("businessName businessType clientCode status subscriptionPlan subscriptionEnd parentTenantId")
+            .lean();
+        }
+      }
       if (!assigned) return [];
       return [
         {
@@ -99,14 +130,33 @@ const getAccessibleTenants = async (userId, userTenantId) => {
 
     // For Admin: determine root main company
     let rootTenantId = user.primaryTenantId ? String(user.primaryTenantId) : null;
+    if (rootTenantId) {
+      const exists = await Tenant.findById(rootTenantId).select("_id").lean();
+      if (!exists) rootTenantId = null;
+    }
     if (!rootTenantId) {
-      const currentT = await Tenant.findById(user.tenantId || userTenantId)
-        .select("_id parentTenantId")
-        .lean();
+      const lookupId = user.tenantId || userTenantId || resolved?.tenant?._id;
+      let currentT = lookupId
+        ? await Tenant.findById(lookupId).select("_id parentTenantId").lean()
+        : null;
+      if (!currentT) {
+        const cleanCode = String(user.clientCode || fallbackClientCode || resolved?.tenant?.clientCode || "")
+          .trim()
+          .toUpperCase();
+        if (cleanCode) {
+          currentT = await Tenant.findOne({ clientCode: cleanCode, isActive: { $ne: false } })
+            .select("_id parentTenantId")
+            .lean();
+        }
+      }
       rootTenantId = currentT?.parentTenantId
         ? String(currentT.parentTenantId)
-        : String(currentT?._id || "");
+        : currentT?._id
+          ? String(currentT._id)
+          : "";
     }
+
+    if (!rootTenantId) return [];
 
     const memberSubcompanyIds = Array.isArray(user.tenants)
       ? user.tenants.map((t) => t.tenantId)
@@ -123,7 +173,7 @@ const getAccessibleTenants = async (userId, userTenantId) => {
           ],
         },
       ],
-      isActive: true,
+      isActive: { $ne: false },
     })
       .select("businessName businessType clientCode status subscriptionPlan subscriptionEnd parentTenantId")
       .sort({ createdAt: 1 })
@@ -148,25 +198,37 @@ const completeUserLogin = async (
   res,
   preferredTenantId = null,
   UserModel = User,
+  resolvedTenant = null,
 ) => {
   if (!user.isActive) {
     return fail(res, 403, "User account is inactive");
   }
 
-  let activeTenantId = preferredTenantId || user.tenantId || user.primaryTenantId;
+  let activeTenantId = preferredTenantId || user.tenantId || user.primaryTenantId || resolvedTenant?._id;
   let tenant = null;
   let subscription = null;
 
-  if (activeTenantId) {
-    tenant = await getTenantForAuth(activeTenantId);
+  if (activeTenantId || user.clientCode || resolvedTenant) {
+    tenant = await getTenantForAuth(activeTenantId, user.clientCode || resolvedTenant?.clientCode);
 
     // If active tenant is inactive or not found, fallback to primaryTenantId
-    if ((!tenant || !tenant.isActive) && user.primaryTenantId && String(user.primaryTenantId) !== String(activeTenantId)) {
-      tenant = await getTenantForAuth(user.primaryTenantId);
+    if (
+      (!tenant || tenant.isActive === false) &&
+      user.primaryTenantId &&
+      String(user.primaryTenantId) !== String(activeTenantId)
+    ) {
+      tenant = await getTenantForAuth(user.primaryTenantId, user.clientCode);
       activeTenantId = user.primaryTenantId;
     }
 
-    if (tenant && tenant.isActive) {
+    // If resolved from a dedicated tenant DB (e.g. after main DB reset/re-provision), trust the matched active tenant
+    if ((!tenant || tenant.isActive === false) && resolvedTenant && resolvedTenant.isActive !== false) {
+      tenant =
+        (await getTenantForAuth(resolvedTenant._id, resolvedTenant.clientCode)) ||
+        resolvedTenant;
+    }
+
+    if (tenant && tenant.isActive !== false) {
       try {
         const entitlements = await getEntitlements(tenant);
         subscription = serializeEntitlements(entitlements);
@@ -176,13 +238,16 @@ const completeUserLogin = async (
     }
   }
 
+  const effectiveTenantId = tenant ? tenant._id : (user.tenantId || null);
+  const effectiveClientCode = tenant ? tenant.clientCode : (user.clientCode || null);
+
   const token = jwt.sign(
     {
       userId: user._id,
       platformRole: user.platformRole,
       role: user.role,
-      tenantId: tenant ? tenant._id : (user.tenantId || null),
-      clientCode: tenant ? tenant.clientCode : (user.clientCode || null),
+      tenantId: effectiveTenantId,
+      clientCode: effectiveClientCode,
       developerCode: user.developerCode || null,
     },
     process.env.JWT_SECRET,
@@ -199,12 +264,21 @@ const completeUserLogin = async (
     {
       $set: {
         lastLoginAt: new Date(),
-        ...(tenant ? { tenantId: tenant._id } : {}),
+        ...(tenant
+          ? {
+              tenantId: tenant._id,
+              ...(tenant.clientCode && !user.clientCode ? { clientCode: tenant.clientCode } : {}),
+            }
+          : {}),
       },
     },
   );
 
-  const businesses = await getAccessibleTenants(user._id, tenant ? tenant._id : user.tenantId);
+  const businesses = await getAccessibleTenants(
+    user._id,
+    effectiveTenantId,
+    effectiveClientCode,
+  );
 
   return res.json({
     success: true,
@@ -212,6 +286,8 @@ const completeUserLogin = async (
     token,
     user: {
       ...publicUser(user),
+      tenantId: effectiveTenantId,
+      clientCode: effectiveClientCode,
       tenant: tenant
         ? {
             id: tenant._id,
@@ -239,7 +315,7 @@ const login = async (req, res) => {
     }
 
     const resolved = await findUserForLoginAcrossDbs(inputId);
-    const { user, UserModel, preferredTenantId } = resolved;
+    const { user, UserModel, preferredTenantId, tenant: resolvedTenant } = resolved;
 
     const hash = user?.password || DUMMY_HASH;
 
@@ -249,7 +325,7 @@ const login = async (req, res) => {
       return fail(res, 401, "Invalid credentials");
     }
 
-    return completeUserLogin(user, res, preferredTenantId, UserModel);
+    return completeUserLogin(user, res, preferredTenantId, UserModel, resolvedTenant);
   } catch (error) {
     console.error("Login error:", error);
 
@@ -285,13 +361,13 @@ const verifyOtpLogin = async (req, res) => {
       return fail(res, 400, "OTP code is required");
     }
 
-    const { valid, user, UserModel } = await otpService.verifyOtp({ phone, otp, userId });
+    const { valid, user, UserModel, tenant: resolvedTenant } = await otpService.verifyOtp({ phone, otp, userId });
 
     if (!valid || !user) {
       return fail(res, 400, "Invalid verification request");
     }
 
-    return completeUserLogin(user, res, null, UserModel);
+    return completeUserLogin(user, res, null, UserModel, resolvedTenant);
   } catch (error) {
     console.error("verifyOtpLogin error:", error);
     return fail(res, 400, error.message || "OTP verification failed");
@@ -304,22 +380,35 @@ const me = async (req, res) => {
 
     let subscription = null;
 
-    const targetTenantId =
+    const headerTargetId =
       req.headers["x-tenant-id"] ||
       req.headers["x-selected-tenant-id"] ||
-      req.user.tenantId;
+      null;
+    const isPlatform = ["developer", "support"].includes(req.user.platformRole);
+    const targetTenantId = headerTargetId || req.user.tenantId;
 
     if (targetTenantId) {
-      tenant = await getTenantForAuth(targetTenantId);
+      tenant = await getTenantForAuth(
+        targetTenantId,
+        !headerTargetId ? req.user.clientCode : null,
+      );
+    }
 
-      if (tenant) {
-        const entitlements = await getEntitlements(tenant);
-        subscription = serializeEntitlements(entitlements);
-      }
+    if (!tenant && !isPlatform) {
+      tenant = await getTenantForAuth(req.user.tenantId, req.user.clientCode);
+    }
+
+    if (tenant) {
+      const entitlements = await getEntitlements(tenant);
+      subscription = serializeEntitlements(entitlements);
     }
 
     const userId = req.user.userId || req.user._id || req.user.id;
-    const businesses = await getAccessibleTenants(userId, targetTenantId);
+    const businesses = await getAccessibleTenants(
+      userId,
+      tenant?._id || targetTenantId,
+      req.user.clientCode,
+    );
 
     return res.json({
       success: true,
@@ -377,6 +466,38 @@ const resetPassword = async (req, res) => {
   }
 };
 
+const completeTour = async (req, res) => {
+  try {
+    const userId = req.user.userId || req.user._id || req.user.id;
+    if (!userId) {
+      return fail(res, 401, "Unauthorized");
+    }
+
+    const resolved = await findUserByIdAcrossDbs(userId, req.user.tenantId || null);
+    const TargetUserModel = resolved?.UserModel || User;
+
+    await TargetUserModel.updateOne(
+      { _id: userId },
+      { $set: { tourCompleted: true } },
+    );
+
+    if (TargetUserModel !== User) {
+      await User.updateOne(
+        { _id: userId },
+        { $set: { tourCompleted: true } },
+      ).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      tourCompleted: true,
+    });
+  } catch (error) {
+    console.error("completeTour error:", error);
+    return fail(res, 500, "Failed to update tour status");
+  }
+};
+
 module.exports = {
   login,
   sendOtp,
@@ -384,4 +505,5 @@ module.exports = {
   sendForgotPasswordOtp,
   resetPassword,
   me,
+  completeTour,
 };

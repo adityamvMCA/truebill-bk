@@ -75,6 +75,13 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
+    const effectiveTenantId =
+      resolved?.inTenantDb && resolved?.tenant?._id
+        ? resolved.tenant._id
+        : user.tenantId || resolved?.tenant?._id || decoded.tenantId || null;
+    const effectiveClientCode =
+      user.clientCode || resolved?.tenant?.clientCode || decoded.clientCode || null;
+
     req.user = {
       userId: user._id,
       name: user.name,
@@ -82,10 +89,11 @@ const verifyToken = async (req, res, next) => {
       username: user.username,
       platformRole: user.platformRole,
       role: user.role,
-      tenantId: user.tenantId,
-      clientCode: user.clientCode,
+      tenantId: effectiveTenantId,
+      clientCode: effectiveClientCode,
       developerCode: user.developerCode,
       hasCustomPermissions: Boolean(user.hasCustomPermissions),
+      tourCompleted: Boolean(user.tourCompleted),
       permissions: getEffectiveUserPermissions(user),
     };
 

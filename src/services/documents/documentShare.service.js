@@ -2,6 +2,10 @@ const MessageLog = require("../../models/MessageLog");
 const MessageTemplate = require("../../models/MessageTemplate");
 const MessagingSettings = require("../../models/MessagingSettings");
 const {
+  resolveMessageCostPaise,
+  getIstMonthKey,
+} = require("../messaging/messagingBilling.service");
+const {
   sendTemplate,
   uploadMedia,
   normalizePhone,
@@ -25,15 +29,19 @@ const inFlight = new Set();
 const isRetryable = (e) =>
   e.retryable !== false && (e.retryable === true || e.statusCode === undefined);
 
+const isUsingDefaultWhatsApp = (settings) =>
+  Boolean(settings?.useDefaultNumber || settings?.provider === "truebill_default");
+
 /* Per-tenant WhatsApp credentials. Returns undefined to fall back to .env */
 const loadCreds = (settings) => {
-  if (settings?.useDefaultNumber) return undefined;
+  if (isUsingDefaultWhatsApp(settings)) return undefined;
   const encrypted = settings?.whatsapp?.accessToken;
-  if (!encrypted) return undefined;
+  const phoneId = String(settings?.whatsapp?.phoneNumberId || "").trim();
+  if (!encrypted || !phoneId) return undefined;
   try {
     return {
       token: decrypt(encrypted),
-      phoneId: settings.whatsapp.phoneNumberId,
+      phoneId,
     };
   } catch {
     throw httpError(
@@ -248,14 +256,21 @@ const shareDocumentOnWhatsApp = async ({
       }
     }
 
-    const rate = settings?.rates?.whatsapp?.[def.messageKind] ?? 0;
+    const costPaise = resolveMessageCostPaise({
+      settings,
+      channel: "whatsapp",
+      kind: def.messageKind,
+      mode: "business",
+    });
     await MessageLog.create({
       ...logBase,
       to,
       templateName: finalTemplateName,
       status: "sent",
       providerMessageId: messageId,
-      costPaise: Math.round(rate * 100),
+      billable: costPaise > 0,
+      costPaise,
+      billingMonth: getIstMonthKey(),
     });
 
     return { messageId, to, templateName: finalTemplateName };

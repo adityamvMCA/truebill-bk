@@ -84,11 +84,13 @@ router.put("/tenants/:tenantId", async (req, res, next) => {
       ...(useDefaultNumber
         ? {
             mode: "business",
-            provider: "meta",
+            provider: "truebill_default",
             whatsappEnabled: true,
             ...(defaultNum ? { businessNumber: defaultNum } : {}),
           }
-        : {}),
+        : {
+            provider: "meta",
+          }),
     };
 
     if (typeof req.body?.whatsappEnabled === "boolean") {

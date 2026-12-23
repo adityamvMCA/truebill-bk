@@ -13,6 +13,7 @@ const AppVersion = require("../models/appVersion.model");
 const Notification = require("../models/Notification");
 const MessageTemplate = require("../models/MessageTemplate");
 const MessageLog = require("../models/MessageLog");
+const MonthlyMessagingStatement = require("../models/MonthlyMessagingStatement");
 const EmailNotificationLog = require("../models/EmailNotificationLog");
 const SubscriptionPayment = require("../models/SubscriptionPayment");
 const WhatsAppSession = require("../models/WhatsAppSession");
@@ -33,6 +34,7 @@ const CENTRAL_MODELS = [
   Notification,
   MessageTemplate,
   MessageLog,
+  MonthlyMessagingStatement,
   EmailNotificationLog,
   SubscriptionPayment,
   WhatsAppSession,

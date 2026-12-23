@@ -3,6 +3,10 @@ const Razorpay = require("razorpay");
 const Tenant = require("../models/Tenant");
 const SubscriptionPayment = require("../models/SubscriptionPayment");
 const { PLANS, resolvePlanFeatures } = require("../config/subscriptionPlans");
+const {
+  getTenantMessagingBillingSummary,
+  markMessagingLogsBilled,
+} = require("../services/messaging/messagingBilling.service");
 
 const getRazorpayInstance = () => {
   const key_id = process.env.RAZORPAY_KEY_ID || process.env.RZP_KEY_ID;
@@ -54,14 +58,33 @@ exports.getPlans = async (req, res, next) => {
 
     const keyId = process.env.RAZORPAY_KEY_ID || process.env.RZP_KEY_ID || "";
     const hasKeys = Boolean(keyId && (process.env.RAZORPAY_KEY_SECRET || process.env.RZP_KEY_SECRET));
+    const messagingBilling = await getTenantMessagingBillingSummary(tenantId).catch(() => null);
 
     res.json({
       success: true,
       plans: plansData,
       currentSubscription,
+      messagingBilling,
       razorpayKeyId: keyId,
       hasKeys,
       isTestMode: keyId.startsWith("rzp_test_"),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/billing/messaging-usage
+ * Returns collected monthly messaging usage & unbilled charges
+ */
+exports.getMessagingUsage = async (req, res, next) => {
+  try {
+    const tenantId = req.tenant?._id || req.tenant?.id;
+    const messagingBilling = await getTenantMessagingBillingSummary(tenantId);
+    res.json({
+      success: true,
+      messagingBilling,
     });
   } catch (error) {
     next(error);
@@ -74,20 +97,52 @@ exports.getPlans = async (req, res, next) => {
  */
 exports.createOrder = async (req, res, next) => {
   try {
-    const { plan, billingCycle = "yearly" } = req.body;
+    const {
+      plan,
+      billingCycle = "yearly",
+      billingType = "plan", // "plan" | "messaging_only"
+      includeMessagingCharges = true,
+      messagingScope = "completed", // "completed" | "all"
+    } = req.body;
     const tenantId = req.tenant?._id || req.tenant?.id;
     const userId = req.user?.userId;
 
-    const planConfig = PLANS[plan];
-    if (!planConfig || !planConfig.pricing) {
+    const isMessagingOnly = billingType === "messaging_only" || plan === "messaging_usage";
+    const planConfig = isMessagingOnly ? null : PLANS[plan];
+
+    if (!isMessagingOnly && (!planConfig || !planConfig.pricing)) {
       return res.status(400).json({
         success: false,
         message: "Invalid subscription plan selected",
       });
     }
 
-    const priceRupees = planConfig.pricing[billingCycle] ?? planConfig.pricing.yearly;
-    const amountPaise = priceRupees * 100;
+    const planPriceRupees = isMessagingOnly
+      ? 0
+      : planConfig.pricing[billingCycle] ?? planConfig.pricing.yearly;
+    const planAmountPaise = Math.round(planPriceRupees * 100);
+
+    const messagingSummary = await getTenantMessagingBillingSummary(tenantId);
+    const scope = messagingScope === "all" ? "all" : "completed";
+    const dueMessagingPaise =
+      scope === "all"
+        ? messagingSummary.totalUnbilledPaise
+        : messagingSummary.unbilledCompletedPaise;
+
+    const messagingAmountPaise =
+      isMessagingOnly || includeMessagingCharges ? dueMessagingPaise : 0;
+
+    const amountPaise = planAmountPaise + messagingAmountPaise;
+    const totalRupees = Number((amountPaise / 100).toFixed(2));
+
+    if (amountPaise <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: isMessagingOnly
+          ? "No pending messaging charges to pay right now."
+          : "Order amount must be greater than zero.",
+      });
+    }
 
     const keyId = process.env.RAZORPAY_KEY_ID || process.env.RZP_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET || process.env.RZP_KEY_SECRET;
@@ -100,32 +155,41 @@ exports.createOrder = async (req, res, next) => {
       });
     }
 
+    const cutoffAt = new Date();
     const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
     const order = await rzp.orders.create({
       amount: amountPaise,
       currency: "INR",
-      receipt: `sub_${tenantId.toString().slice(-6)}_${Date.now()}`,
+      receipt: `${isMessagingOnly ? "msg" : "sub"}_${tenantId.toString().slice(-6)}_${Date.now()}`,
       notes: {
         tenantId: tenantId.toString(),
         userId: userId?.toString() || "",
-        plan,
-        billingCycle,
+        plan: isMessagingOnly ? "messaging_usage" : plan,
+        billingCycle: isMessagingOnly ? "usage" : billingCycle,
+        planAmountPaise: String(planAmountPaise),
+        messagingAmountPaise: String(messagingAmountPaise),
       },
     });
 
     await SubscriptionPayment.create({
       tenantId,
       userId: userId || tenantId,
-      plan,
-      billingCycle,
-      amount: priceRupees,
+      plan: isMessagingOnly ? "messaging_usage" : plan,
+      billingCycle: isMessagingOnly ? "usage" : billingCycle,
+      amount: totalRupees,
       amountPaise,
+      planAmountPaise,
+      messagingAmountPaise,
+      messagingCutoffAt: messagingAmountPaise > 0 ? cutoffAt : null,
       currency: "INR",
       razorpayOrderId: order.id,
       status: "created",
       metadata: {
-        companyName: req.tenant?.name || req.tenant?.companyName,
+        companyName: req.tenant?.businessName || req.tenant?.name || req.tenant?.companyName,
         userEmail: req.user?.email,
+        billingType: isMessagingOnly ? "messaging_only" : "plan",
+        messagingScope: scope,
+        completedMonthsDue: messagingSummary.completedMonthsDue,
       },
     });
 
@@ -133,11 +197,14 @@ exports.createOrder = async (req, res, next) => {
       success: true,
       orderId: order.id,
       amount: amountPaise,
-      amountRupees: priceRupees,
+      amountRupees: totalRupees,
+      planAmountPaise,
+      messagingAmountPaise,
+      messagingAmountRupees: Number((messagingAmountPaise / 100).toFixed(2)),
       currency: "INR",
       keyId,
-      plan,
-      billingCycle,
+      plan: isMessagingOnly ? "messaging_usage" : plan,
+      billingCycle: isMessagingOnly ? "usage" : billingCycle,
     });
   } catch (error) {
     next(error);
@@ -185,44 +252,68 @@ exports.verifyPayment = async (req, res, next) => {
       });
     }
 
-    const targetPlan = plan || "basic";
-    const cycle = billingCycle || "yearly";
-    const days = cycle === "monthly" ? 30 : 365;
+    const payment = await SubscriptionPayment.findOne({
+      tenantId,
+      razorpayOrderId: razorpay_order_id,
+    });
 
+    const isMessagingOnly = payment?.plan === "messaging_usage" || plan === "messaging_usage";
     const tenant = await Tenant.findById(tenantId);
     if (!tenant) {
       return res.status(404).json({ success: false, message: "Tenant not found" });
     }
 
-    const now = new Date();
-    const currentEnd =
-      tenant.subscriptionEnd && new Date(tenant.subscriptionEnd) > now
-        ? new Date(tenant.subscriptionEnd)
-        : now;
-    const newEnd = new Date(currentEnd.getTime() + days * 24 * 60 * 60 * 1000);
+    let planConfig = null;
+    if (!isMessagingOnly) {
+      const targetPlan = payment?.plan || plan || "basic";
+      const cycle = payment?.billingCycle || billingCycle || "yearly";
+      const days = cycle === "monthly" ? 30 : 365;
 
-    const planConfig = PLANS[targetPlan] || PLANS.basic;
-    tenant.subscriptionPlan = targetPlan;
-    tenant.status = "active";
-    tenant.subscriptionStart = now;
-    tenant.subscriptionEnd = newEnd;
-    tenant.limits = planConfig.limits;
-    tenant.features = Array.from(resolvePlanFeatures(targetPlan));
-    await tenant.save();
+      const now = new Date();
+      const currentEnd =
+        tenant.subscriptionEnd && new Date(tenant.subscriptionEnd) > now
+          ? new Date(tenant.subscriptionEnd)
+          : now;
+      const newEnd = new Date(currentEnd.getTime() + days * 24 * 60 * 60 * 1000);
 
-    await SubscriptionPayment.findOneAndUpdate(
+      planConfig = PLANS[targetPlan] || PLANS.basic;
+      tenant.subscriptionPlan = targetPlan;
+      tenant.status = "active";
+      tenant.subscriptionStart = now;
+      tenant.subscriptionEnd = newEnd;
+      tenant.limits = planConfig.limits;
+      tenant.features = Array.from(resolvePlanFeatures(targetPlan));
+      await tenant.save();
+    }
+
+    const updatedPayment = await SubscriptionPayment.findOneAndUpdate(
       { tenantId, razorpayOrderId: razorpay_order_id },
       {
         status: "paid",
         razorpayPaymentId: razorpay_payment_id,
         razorpaySignature: razorpay_signature,
         paidAt: new Date(),
-      }
+      },
+      { new: true },
     );
+
+    let billedLogsCount = 0;
+    if (updatedPayment && updatedPayment.messagingAmountPaise > 0) {
+      const billedRes = await markMessagingLogsBilled({
+        tenantId,
+        paymentId: updatedPayment._id,
+        cutoffDate: updatedPayment.messagingCutoffAt || new Date(),
+        scope: updatedPayment.metadata?.messagingScope || "completed",
+      });
+      billedLogsCount = billedRes.billedLogsCount || 0;
+    }
 
     res.json({
       success: true,
-      message: `Successfully upgraded to ${planConfig.name}!`,
+      message: isMessagingOnly
+        ? "Messaging usage bill paid successfully!"
+        : `Successfully upgraded to ${planConfig.name}!`,
+      billedLogsCount,
       subscription: {
         plan: tenant.subscriptionPlan,
         status: tenant.status,

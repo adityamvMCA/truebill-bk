@@ -32,11 +32,11 @@ async function getTenantWhatsAppCreds(tenantId) {
     const s = await MessagingSettings.findOne({ tenantId })
       .select("+whatsapp.accessToken")
       .lean();
-    if (s?.useDefaultNumber) return undefined;
+    if (s?.useDefaultNumber || s?.provider === "truebill_default") return undefined;
     if (s?.whatsapp?.accessToken && s?.whatsapp?.phoneNumberId) {
       return {
         token: decrypt(s.whatsapp.accessToken),
-        phoneId: s.whatsapp.phoneNumberId,
+        phoneId: String(s.whatsapp.phoneNumberId).trim(),
       };
     }
   } catch (err) {

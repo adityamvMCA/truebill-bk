@@ -15,12 +15,12 @@ const subscriptionPaymentSchema = new mongoose.Schema(
     },
     plan: {
       type: String,
-      enum: ["trial", "basic", "standard", "premium"],
+      enum: ["trial", "basic", "standard", "premium", "messaging_usage"],
       required: true,
     },
     billingCycle: {
       type: String,
-      enum: ["monthly", "yearly", "trial"],
+      enum: ["monthly", "yearly", "trial", "usage"],
       default: "yearly",
     },
     amount: {
@@ -32,6 +32,18 @@ const subscriptionPaymentSchema = new mongoose.Schema(
       type: Number, // In paise
       required: true,
       default: 0,
+    },
+    planAmountPaise: {
+      type: Number,
+      default: 0,
+    },
+    messagingAmountPaise: {
+      type: Number,
+      default: 0,
+    },
+    messagingCutoffAt: {
+      type: Date,
+      default: null,
     },
     currency: {
       type: String,

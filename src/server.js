@@ -37,6 +37,10 @@ const {
 } = require("./modules/payment-reminders/paymentReminderScheduler");
 
 const {
+  startMessagingBillingScheduler,
+} = require("./services/messaging/messagingBilling.service");
+
+const {
   warmAllExternalTenantConnections,
 } = require("./tenancy/tenantConnectionManager");
 
@@ -75,6 +79,8 @@ const PORT = process.env.PORT || 5001;
     startRecurringInvoiceScheduler();
 
     startPaymentReminderScheduler();
+
+    startMessagingBillingScheduler();
 
     app.listen(PORT, () => {
       console.log(

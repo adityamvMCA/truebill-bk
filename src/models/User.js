@@ -115,6 +115,11 @@ const schema = new mongoose.Schema(
       default: true,
     },
 
+    tourCompleted: {
+      type: Boolean,
+      default: false,
+    },
+
     lastLoginAt: {
       type: Date,
       default: null,

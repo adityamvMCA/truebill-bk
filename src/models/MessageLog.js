@@ -19,6 +19,14 @@ const schema = new mongoose.Schema(
     billable: Boolean,
     pricingCategory: String,
     costPaise: { type: Number, default: 0 },
+    billingMonth: { type: String, default: null, index: true },
+    billedInPaymentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SubscriptionPayment",
+      default: null,
+      index: true,
+    },
+    billedAt: { type: Date, default: null },
     error: String,
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   },
@@ -26,5 +34,6 @@ const schema = new mongoose.Schema(
 );
 
 schema.index({ tenantId: 1, channel: 1, kind: 1, invoiceNumber: 1 });
+schema.index({ tenantId: 1, billedInPaymentId: 1, createdAt: -1 });
 
 module.exports = mongoose.models.MessageLog || mongoose.model("MessageLog", schema);

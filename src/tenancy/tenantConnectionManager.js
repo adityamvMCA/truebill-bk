@@ -67,7 +67,7 @@ const getConnection = (tenant) => {
     throw createError("A valid tenant context is required", 400);
   }
 
-  if (tenant.isActive !== true) {
+  if (tenant.isActive === false) {
     throw createError("Tenant is inactive", 403);
   }
 
@@ -169,7 +169,7 @@ const ensureTenantConnection = async (tenant) => {
     throw createError("A valid tenant context is required", 400);
   }
 
-  if (tenant.isActive !== true) {
+  if (tenant.isActive === false) {
     throw createError("Tenant is inactive", 403);
   }
 

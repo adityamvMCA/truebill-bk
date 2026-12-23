@@ -19,13 +19,14 @@ const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) 
 
 const formatSettingsResponse = (s) => {
   const { accessToken, ...whatsapp } = s?.whatsapp || {};
+  const useDefaultNumber = Boolean(s?.useDefaultNumber || s?.provider === "truebill_default");
   return {
     ...(s || {}),
     mode: s?.mode || "manual",
-    provider: s?.provider || "meta",
+    provider: useDefaultNumber ? "truebill_default" : s?.provider || "meta",
     businessNumber: s?.businessNumber || "",
     whatsappEnabled: s?.whatsappEnabled !== false,
-    useDefaultNumber: Boolean(s?.useDefaultNumber),
+    useDefaultNumber,
     whatsapp: { ...whatsapp, hasToken: Boolean(accessToken) },
     moduleRules: buildAllModuleRules(s),
     catalog: WHATSAPP_MODULE_CATALOG,
@@ -57,13 +58,31 @@ router.put("/", requirePermission("share.settings.manage"), async (req, res, nex
 
     const existingSettings = await MessagingSettings.findOne({ tenantId: tid(req) }).lean();
     const isDeveloper = req.user?.platformRole === "developer";
-    const useDefaultNumber = isDeveloper && typeof b.useDefaultNumber === "boolean"
-      ? b.useDefaultNumber
-      : Boolean(existingSettings?.useDefaultNumber);
+    const requestedDefault =
+      typeof b.useDefaultNumber === "boolean"
+        ? b.useDefaultNumber
+        : b.provider === "truebill_default"
+          ? true
+          : b.provider && b.provider !== "truebill_default"
+            ? false
+            : null;
+
+    const useDefaultNumber =
+      isDeveloper && requestedDefault !== null
+        ? requestedDefault
+        : Boolean(existingSettings?.useDefaultNumber);
+
+    const resolvedProvider = useDefaultNumber
+      ? "truebill_default"
+      : b.provider === "truebill_default"
+        ? existingSettings?.provider && existingSettings.provider !== "truebill_default"
+          ? existingSettings.provider
+          : "meta"
+        : String(b.provider || "meta");
 
     const $set = {
       mode: b.mode === "business" ? "business" : "manual",
-      provider: String(b.provider || "meta"),
+      provider: resolvedProvider,
       businessNumber: String(b.businessNumber || ""),
       whatsappEnabled: b.whatsappEnabled !== false,
       useDefaultNumber,
@@ -87,15 +106,17 @@ router.put("/", requirePermission("share.settings.manage"), async (req, res, nex
       }
     }
 
-    const phoneId = String(b.whatsapp?.phoneNumberId || "").trim();
-    const token = String(b.whatsapp?.accessToken || "").trim();
+    if (!useDefaultNumber) {
+      const phoneId = String(b.whatsapp?.phoneNumberId || "").trim();
+      const token = String(b.whatsapp?.accessToken || "").trim();
 
-    if (phoneId) $set["whatsapp.phoneNumberId"] = phoneId;
+      if (phoneId) $set["whatsapp.phoneNumberId"] = phoneId;
 
-    if (token) {
-      if (!phoneId) throw httpError("Phone Number ID is required with the access token");
-      await callGraph(phoneId, {}, { token, phoneId });
-      $set["whatsapp.accessToken"] = encrypt(token);
+      if (token) {
+        if (!phoneId) throw httpError("Phone Number ID is required with the access token");
+        await callGraph(phoneId, {}, { token, phoneId });
+        $set["whatsapp.accessToken"] = encrypt(token);
+      }
     }
 
     const updated = await MessagingSettings.findOneAndUpdate(

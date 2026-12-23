@@ -9,6 +9,11 @@ const { sendMail } = require("../../services/mailer");
 const { sendText } = require("../../services/whatsapp");
 const { normalizePhone } = require("../../services/whatsapp.service");
 const MessagingSettings = require("../../models/MessagingSettings");
+const MessageLog = require("../../models/MessageLog");
+const {
+  resolveMessageCostPaise,
+  getIstMonthKey,
+} = require("../../services/messaging/messagingBilling.service");
 const Tenant = require("../../models/Tenant");
 const { decrypt } = require("../../services/documents/secretBox");
 const { encryptTenantSecret } = require("../../utils/tenantSecretCrypto");
@@ -42,15 +47,20 @@ const sendTenantWhatsAppText = async ({ tenantId, to, text }) => {
   const settings = await MessagingSettings.findOne({ tenantId })
     .select("+whatsapp.accessToken")
     .lean();
-  const useDefault = Boolean(settings?.useDefaultNumber);
-  const token =
-    !useDefault && settings?.whatsapp?.accessToken
-      ? decrypt(settings.whatsapp.accessToken)
-      : process.env.WHATSAPP_TOKEN;
-  const phoneId =
-    !useDefault && settings?.whatsapp?.phoneNumberId
-      ? settings.whatsapp.phoneNumberId
-      : process.env.PHONE_NUMBER_ID;
+  const useDefault = Boolean(
+    settings?.useDefaultNumber || settings?.provider === "truebill_default",
+  );
+  const hasOwnCreds = Boolean(
+    !useDefault &&
+      settings?.whatsapp?.accessToken &&
+      settings?.whatsapp?.phoneNumberId,
+  );
+  const token = hasOwnCreds
+    ? decrypt(settings.whatsapp.accessToken)
+    : String(process.env.WHATSAPP_TOKEN || "").trim().replace(/^['"]|['"]$/g, "");
+  const phoneId = hasOwnCreds
+    ? String(settings.whatsapp.phoneNumberId).trim()
+    : String(process.env.PHONE_NUMBER_ID || "").trim().replace(/^['"]|['"]$/g, "");
   const recipient = normalizePhone(to);
 
   if (token && phoneId) {
@@ -384,6 +394,38 @@ const sendSingleReminder = async ({
     sentBy: userId,
     sentAt: new Date(),
   });
+
+  if (status !== "SKIPPED") {
+    const msgSettings = await MessagingSettings.findOne({ tenantId }).lean().catch(() => null);
+    const channelLower = ch === "WHATSAPP" ? "whatsapp" : "email";
+    const isBizWa = ch === "WHATSAPP" && msgSettings?.mode === "business";
+    const mode = ch === "EMAIL" ? "business" : isBizWa ? "business" : "business";
+    const costPaise =
+      status === "SENT"
+        ? resolveMessageCostPaise({
+            settings: msgSettings,
+            channel: channelLower,
+            kind: "reminder",
+            mode,
+          })
+        : 0;
+    await MessageLog.create({
+      tenantId,
+      channel: channelLower,
+      kind: "reminder",
+      mode,
+      to: recipient,
+      customerName,
+      customerCode: inv.customerCode || "",
+      invoiceNumber: inv.invoiceNumber,
+      status: status === "SENT" ? "sent" : "failed",
+      billable: costPaise > 0,
+      costPaise,
+      billingMonth: getIstMonthKey(),
+      error: status === "FAILED" ? errorMessage : undefined,
+      createdBy: userId || undefined,
+    }).catch(() => {});
+  }
 
   return log;
 };

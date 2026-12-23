@@ -4,13 +4,22 @@ const graph = () =>
 const httpError = (message, statusCode = 400, extra = {}) =>
   Object.assign(new Error(message), { statusCode, retryable: false, ...extra });
 
+const cleanEnv = (value) =>
+  String(value || "")
+    .trim()
+    .replace(/^['"]|['"]$/g, "");
+
 /*
  * creds = { token, phoneId } loaded per tenant from MessagingSettings.
- * Falls back to .env so nothing breaks if a tenant has no saved credentials.
+ * When creds are omitted (or incomplete / useDefault), uses .env WHATSAPP_TOKEN & PHONE_NUMBER_ID.
  */
 const credentials = (creds) => {
-  const token = creds?.token || process.env.WHATSAPP_TOKEN;
-  const phoneId = creds?.phoneId || process.env.PHONE_NUMBER_ID;
+  const customToken = creds?.token ? String(creds.token).trim() : "";
+  const customPhoneId = creds?.phoneId ? String(creds.phoneId).trim() : "";
+  const useCustom = Boolean(customToken && customPhoneId && !creds?.useDefault);
+
+  const token = useCustom ? customToken : cleanEnv(process.env.WHATSAPP_TOKEN);
+  const phoneId = useCustom ? customPhoneId : cleanEnv(process.env.PHONE_NUMBER_ID);
   if (!token || !phoneId) {
     throw httpError("WhatsApp credentials are not configured for this business", 400);
   }
@@ -137,4 +146,28 @@ const sendTemplate = async ({
   return { messageId: data?.messages?.[0]?.id, to: recipient };
 };
 
-module.exports = { sendTemplate, uploadMedia, normalizePhone, httpError, callGraph };
+const sendText = async ({ to, text, creds }) => {
+  if (!text) throw httpError("Message text is required");
+  const { phoneId } = credentials(creds);
+  const recipient = normalizePhone(to);
+
+  const data = await callGraph(
+    `${phoneId}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: recipient,
+        type: "text",
+        text: { body: String(text), preview_url: false },
+      }),
+    },
+    creds,
+  );
+
+  return { messageId: data?.messages?.[0]?.id, to: recipient };
+};
+
+module.exports = { sendTemplate, sendText, uploadMedia, normalizePhone, httpError, callGraph };

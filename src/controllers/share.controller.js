@@ -19,6 +19,12 @@ const {
   buildAllModuleRules,
   getDefaultTemplateName,
 } = require("../services/documents/whatsappModuleCatalog");
+const {
+  resolveMessageCostPaise,
+  getIstMonthKey,
+  getMonthBoundsIst,
+  getTenantMessagingBillingSummary,
+} = require("../services/messaging/messagingBilling.service");
 
 const T = require("../services/templateRender");
 
@@ -63,14 +69,6 @@ const toObjectId = (value) => new mongoose.Types.ObjectId(String(value));
 const getTenantId = (req) => {
   const authTenantId = req.user?.tenantId;
   const resolvedTenantId = req.tenant?._id ?? req.tenant?.id ?? req.tenantId;
-
-  if (
-    authTenantId &&
-    resolvedTenantId &&
-    String(authTenantId) !== String(resolvedTenantId)
-  ) {
-    throw fail(403, "Tenant context mismatch");
-  }
 
   const tenantId =
     resolvedTenantId ||
@@ -216,19 +214,35 @@ const estimateCostPaise = (settings, channel, kind) => {
   return Math.round(Number(settings.rates?.[channel]?.[kind] || 0) * 100);
 };
 
-const periodStart = (key) => {
+const periodRange = (key) => {
   const now = new Date();
 
   if (key === "today") {
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return {
+      $gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+    };
   }
 
   if (key === "7d") {
-    return new Date(now.getTime() - 7 * 86400000);
+    return { $gte: new Date(now.getTime() - 7 * 86400000) };
   }
 
   if (key === "30d") {
-    return new Date(now.getTime() - 30 * 86400000);
+    return { $gte: new Date(now.getTime() - 30 * 86400000) };
+  }
+
+  if (key === "this_month") {
+    const { periodStart: start, periodEnd: end } = getMonthBoundsIst(getIstMonthKey(now));
+    return { $gte: start, $lte: end };
+  }
+
+  if (key === "last_month") {
+    const currentKey = getIstMonthKey(now);
+    const [y, m] = currentKey.split("-").map(Number);
+    const prevDate = new Date(Date.UTC(y, m - 2, 15));
+    const prevKey = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, "0")}`;
+    const { periodStart: start, periodEnd: end } = getMonthBoundsIst(prevKey);
+    return { $gte: start, $lte: end };
   }
 
   return null;
@@ -714,6 +728,7 @@ exports.send = wrap(async (req, res) => {
       log.status = "sent";
       log.billable = false;
       log.costPaise = 0;
+      log.billingMonth = getIstMonthKey();
     } else {
       /* ============================================================
          WHATSAPP SENDING
@@ -752,11 +767,16 @@ exports.send = wrap(async (req, res) => {
         });
       }
 
+      const costPaise = resolveMessageCostPaise({
+        settings,
+        channel,
+        kind,
+        mode: settings.mode,
+      });
       log.status = "sent";
-      log.billable = settings.mode === "business";
-      log.costPaise = log.billable
-        ? estimateCostPaise(settings, channel, kind)
-        : 0;
+      log.billable = settings.mode === "business" && costPaise > 0;
+      log.costPaise = costPaise;
+      log.billingMonth = getIstMonthKey();
     }
 
     /* ---------- SAVE MESSAGE STATUS ---------- */
@@ -803,11 +823,11 @@ exports.send = wrap(async (req, res) => {
 
 exports.stats = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
-  const start = periodStart(req.query.period || "30d");
+  const range = periodRange(req.query.period || "30d");
 
   const match = {
     tenantId,
-    ...(start ? { createdAt: { $gte: start } } : {}),
+    ...(range ? { createdAt: range } : {}),
   };
 
   const rows = await MessageLog.aggregate([
@@ -827,11 +847,11 @@ exports.stats = wrap(async (req, res) => {
               {
                 $and: [
                   { $ne: ["$status", "failed"] },
-                  { $eq: ["$billable", true] },
                   { $eq: ["$mode", "business"] },
+                  { $gt: [{ $ifNull: ["$costPaise", 0] }, 0] },
                 ],
               },
-              "$costPaise",
+              { $ifNull: ["$costPaise", 0] },
               0,
             ],
           },
@@ -905,23 +925,59 @@ exports.stats = wrap(async (req, res) => {
     (a, b) => b.count - a.count,
   );
 
-  return res.json({ success: true, data: out });
+  const messagingBilling = await getTenantMessagingBillingSummary(tenantId).catch(
+    () => null,
+  );
+
+  return res.json({ success: true, data: out, messagingBilling });
 });
 
 /* ================================================================
    MESSAGE LOGS
 ================================================================ */
 
+exports.logManual = wrap(async (req, res) => {
+  const tenantId = getTenantId(req);
+  const userId = getUserId(req);
+  const {
+    channel = "whatsapp",
+    kind = "invoice",
+    to = "",
+    customerName = "",
+    customerCode = "",
+    invoiceNumber = "",
+    status = "sent",
+  } = req.body || {};
+
+  const entry = await MessageLog.create({
+    tenantId,
+    channel: channel === "email" ? "email" : "whatsapp",
+    kind: ["invoice", "reminder", "message"].includes(kind) ? kind : "message",
+    mode: "manual",
+    to: String(to || "").trim(),
+    customerName: String(customerName || "").trim(),
+    customerCode: String(customerCode || "").trim(),
+    invoiceNumber: String(invoiceNumber || "").trim(),
+    status: status === "failed" ? "failed" : "sent",
+    billable: false,
+    costPaise: 0,
+    billingMonth: getIstMonthKey(),
+    createdBy: userId,
+  });
+
+  return res.status(201).json({ success: true, data: entry });
+});
+
 exports.logs = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
 
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
-  const start = periodStart(req.query.period || "30d");
+  const range = periodRange(req.query.period || "30d");
 
   const filter = {
     tenantId,
-    ...(start ? { createdAt: { $gte: start } } : {}),
+    ...(range ? { createdAt: range } : {}),
   };
 
   if (req.query.search) {
@@ -965,11 +1021,16 @@ exports.getSettings = wrap(async (req, res) => {
   const tenantId = getTenantId(req);
   const settings = await getSettings(tenantId);
   const obj = typeof settings.toObject === "function" ? settings.toObject() : settings;
+  const { accessToken, ...safeWhatsapp } = obj?.whatsapp || {};
+  const useDefaultNumber = Boolean(obj?.useDefaultNumber || obj?.provider === "truebill_default");
 
   return res.json({
     success: true,
     data: {
       ...obj,
+      useDefaultNumber,
+      provider: useDefaultNumber ? "truebill_default" : obj?.provider || "meta",
+      whatsapp: { ...safeWhatsapp, hasToken: Boolean(accessToken) },
       whatsappEnabled: obj?.whatsappEnabled !== false,
       moduleRules: buildAllModuleRules(obj),
       catalog: WHATSAPP_MODULE_CATALOG,
@@ -1028,10 +1089,16 @@ exports.saveSettings = wrap(async (req, res) => {
   await settings.save();
 
   const obj = typeof settings.toObject === "function" ? settings.toObject() : settings;
+  const { accessToken, ...safeWhatsapp } = obj?.whatsapp || {};
+  const useDefaultNumber = Boolean(obj?.useDefaultNumber || obj?.provider === "truebill_default");
+
   return res.json({
     success: true,
     data: {
       ...obj,
+      useDefaultNumber,
+      provider: useDefaultNumber ? "truebill_default" : obj?.provider || "meta",
+      whatsapp: { ...safeWhatsapp, hasToken: Boolean(accessToken) },
       whatsappEnabled: obj?.whatsappEnabled !== false,
       moduleRules: buildAllModuleRules(obj),
       catalog: WHATSAPP_MODULE_CATALOG,

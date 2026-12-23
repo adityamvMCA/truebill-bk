@@ -47,6 +47,7 @@ async function identifyTenantByPhone(rawPhone, businessPhoneId = null) {
   if (businessPhoneId) {
     const settings = await MessagingSettings.findOne({
       "whatsapp.phoneNumberId": String(businessPhoneId).trim(),
+      useDefaultNumber: { $ne: true },
     }).lean();
 
     if (settings?.tenantId) {

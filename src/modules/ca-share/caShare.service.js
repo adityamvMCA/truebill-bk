@@ -3,6 +3,11 @@
 const mongoose = require("mongoose");
 const Tenant = require("../../models/Tenant");
 const MessagingSettings = require("../../models/MessagingSettings");
+const MessageLog = require("../../models/MessageLog");
+const {
+  resolveMessageCostPaise,
+  getIstMonthKey,
+} = require("../../services/messaging/messagingBilling.service");
 const {
   getReadyTenantConnection,
   ensureTenantConnection,
@@ -10,6 +15,7 @@ const {
 const { getTenantAccountingModels } = require("../../tenancy/tenantAccountingModels");
 const { sendMail } = require("../../services/mailer");
 const whatsapp = require("../../services/whatsapp.service");
+const { decrypt } = require("../../services/documents/secretBox");
 const {
   ALL_CA_SECTIONS,
   SECTION_LABELS,
@@ -547,21 +553,23 @@ const sendCaWhatsApp = async ({ tenant, user, payload = {} }) => {
   let deliveredViaApi = false;
   let apiMessageId = null;
 
-  if (
-    settings?.mode === "business" &&
-    (settings?.useDefaultNumber ||
-      (settings?.whatsapp?.phoneNumberId && settings?.whatsapp?.accessToken))
-  ) {
+  const useDefaultWhatsApp = Boolean(
+    settings?.useDefaultNumber || settings?.provider === "truebill_default",
+  );
+  const hasOwnCreds = Boolean(
+    !useDefaultWhatsApp &&
+      settings?.whatsapp?.phoneNumberId &&
+      settings?.whatsapp?.accessToken,
+  );
+
+  if (settings?.mode === "business" && (useDefaultWhatsApp || hasOwnCreds)) {
     try {
-      const creds =
-        !settings?.useDefaultNumber &&
-        settings?.whatsapp?.phoneNumberId &&
-        settings?.whatsapp?.accessToken
-          ? {
-              phoneId: settings.whatsapp.phoneNumberId,
-              token: settings.whatsapp.accessToken,
-            }
-          : undefined;
+      const creds = hasOwnCreds
+        ? {
+            phoneId: String(settings.whatsapp.phoneNumberId).trim(),
+            token: decrypt(settings.whatsapp.accessToken),
+          }
+        : undefined;
       const res = await whatsapp.sendText({
         to: waNumber,
         text: messageText,
@@ -598,6 +606,31 @@ const sendCaWhatsApp = async ({ tenant, user, payload = {} }) => {
     sharedBy: actorString(user),
     sharedAt: new Date(),
   });
+
+  if (deliveredViaApi) {
+    const costPaise = resolveMessageCostPaise({
+      settings,
+      channel: "whatsapp",
+      kind: "message",
+      mode: "business",
+    });
+    await MessageLog.create({
+      tenantId: tenant._id,
+      channel: "whatsapp",
+      kind: "message",
+      mode: "business",
+      to: waNumber,
+      customerName: caName || "CA / Auditor",
+      customerCode: "CA",
+      invoiceNumber: "CA Portal",
+      status: "sent",
+      providerMessageId: apiMessageId || undefined,
+      billable: costPaise > 0,
+      costPaise,
+      billingMonth: getIstMonthKey(),
+      createdBy: user?._id || user?.userId || undefined,
+    }).catch(() => {});
+  }
 
   const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(messageText)}`;
 

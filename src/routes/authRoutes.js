@@ -8,6 +8,7 @@ const {
   sendForgotPasswordOtp,
   resetPassword,
   me,
+  completeTour,
 } = require("../controllers/authController");
 const verifyToken = require("../middleware/authMiddleware");
 
@@ -52,5 +53,7 @@ router.post("/otp/verify", otpVerifyLimiter, verifyOtpLogin);
 router.post("/forgot-password/send-otp", otpSendLimiter, sendForgotPasswordOtp);
 router.post("/forgot-password/reset", otpVerifyLimiter, resetPassword);
 router.get("/me", verifyToken, me);
+router.post("/tour-completed", verifyToken, completeTour);
+router.patch("/tour-completed", verifyToken, completeTour);
 
 module.exports = router;

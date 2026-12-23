@@ -324,7 +324,7 @@ const verifyOtp = async ({ phone, otp, userId }) => {
   // Delete used OTP
   await LoginOtp.deleteMany({ userId: user._id });
 
-  return { valid: true, user, UserModel: resolved?.UserModel || User };
+  return { valid: true, user, UserModel: resolved?.UserModel || User, tenant: resolved?.tenant || null };
 };
 
 const maskEmail = (email) => {
