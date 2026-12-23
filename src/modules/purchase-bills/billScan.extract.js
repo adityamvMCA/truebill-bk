@@ -33,7 +33,35 @@ const ext = (name) => path.extname(String(name || "")).toLowerCase();
 const startsWith = (buffer, bytes, offset = 0) =>
   bytes.every((byte, index) => buffer[offset + index] === byte);
 
-/* Detect by file signature, never by the client-provided mimetype. */
+const TEXT_EXTENSIONS = new Set([
+  ".txt", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".md", ".eml", ".rtf", ".log", ".svg",
+]);
+
+const IMAGE_MIME_BY_EXT = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+};
+
+const isIsoBmffImage = (b) => {
+  if (!b || b.length < 12) return null;
+  if (b.toString("ascii", 4, 8) !== "ftyp") return null;
+  const brand = b.toString("ascii", 8, 12).toLowerCase();
+  if (brand === "avif" || brand === "avis") return "image/avif";
+  if (["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic";
+  if (["mif1", "msf1", "heif"].includes(brand)) return "image/heif";
+  return null;
+};
+
+/* Detect by file signature, with safe fallback for structured text & legacy office formats. */
 const detectType = (file) => {
   const b = file.buffer;
   const extension = ext(file.originalname);
@@ -43,6 +71,7 @@ const detectType = (file) => {
   if (startsWith(b, [0x25, 0x50, 0x44, 0x46])) return { kind: "pdf" };
   if (startsWith(b, [0x89, 0x50, 0x4e, 0x47])) return { kind: "image", mime: "image/png" };
   if (startsWith(b, [0xff, 0xd8, 0xff])) return { kind: "image", mime: "image/jpeg" };
+  if (startsWith(b, [0x47, 0x49, 0x46, 0x38])) return { kind: "image", mime: "image/gif" };
   if (startsWith(b, [0x52, 0x49, 0x46, 0x46]) && b.length > 12 && b.toString("ascii", 8, 12) === "WEBP") {
     return { kind: "image", mime: "image/webp" };
   }
@@ -50,14 +79,31 @@ const detectType = (file) => {
   if (startsWith(b, [0x49, 0x49, 0x2a, 0x00]) || startsWith(b, [0x4d, 0x4d, 0x00, 0x2a])) {
     return { kind: "image", mime: "image/tiff" };
   }
+
+  const heifMime = isIsoBmffImage(b);
+  if (heifMime) return { kind: "image", mime: heifMime };
+
   if (startsWith(b, [0x50, 0x4b, 0x03, 0x04])) {
     if (extension === ".docx") return { kind: "docx" };
     if (extension === ".xlsx") return { kind: "xlsx" };
     return null;
   }
-  if (startsWith(b, [0xd0, 0xcf, 0x11, 0xe0]) && extension === ".doc") return { kind: "doc" };
-  if ([".txt", ".csv"].includes(extension) && !b.subarray(0, 2000).includes(0)) {
+  if (startsWith(b, [0xd0, 0xcf, 0x11, 0xe0])) {
+    if (extension === ".xls") return { kind: "xls" };
+    if (extension === ".doc" || !extension) return { kind: "doc" };
+  }
+
+  const isPrintableText = !b.subarray(0, 2000).includes(0);
+  if (isPrintableText && (TEXT_EXTENSIONS.has(extension) || String(file.mimetype || "").startsWith("text/") || extension === "")) {
+    if (extension === ".json") return { kind: "json" };
+    if (extension === ".xml") return { kind: "xml" };
+    if (extension === ".html" || extension === ".htm") return { kind: "html" };
+    if (extension === ".rtf") return { kind: "rtf" };
     return { kind: "text" };
+  }
+
+  if (IMAGE_MIME_BY_EXT[extension]) {
+    return { kind: "image", mime: IMAGE_MIME_BY_EXT[extension] };
   }
 
   return null;
@@ -221,6 +267,43 @@ const docText = async (buffer) => {
   return document.getBody();
 };
 
+const xlsFallbackText = (buffer) => {
+  // Legacy .xls binary (OLE2): extract readable UTF-16LE & ASCII cell text tokens
+  const utf16Runs = buffer.toString("utf16le").match(/[ -~₹]{3,}/g) || [];
+  const asciiRuns = buffer.toString("latin1").match(/[A-Za-z0-9₹.,:/@()\-+ %&]{3,}/g) || [];
+  const seen = new Set();
+  const lines = [];
+  for (const token of [...utf16Runs, ...asciiRuns]) {
+    const clean = token.replace(/\s+/g, " ").trim();
+    if (clean.length >= 3 && !seen.has(clean)) {
+      seen.add(clean);
+      lines.push(clean);
+      if (lines.length >= 1500) break;
+    }
+  }
+  return lines.join("\n");
+};
+
+const stripMarkup = (raw) =>
+  String(raw || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/(tr|p|div|li|h[1-6]|br|row)>/gi, "\n")
+    .replace(/<\/(td|th)>/gi, " | ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"');
+
+const stripRtf = (raw) =>
+  String(raw || "")
+    .replace(/\\par\b/g, "\n")
+    .replace(/\\tab\b/g, " | ")
+    .replace(/\\[a-z]+-?\d*\s?/gi, "")
+    .replace(/[{}]/g, "");
+
 /* ---------- Public ---------- */
 
 const readFile = async (file) => {
@@ -228,7 +311,7 @@ const readFile = async (file) => {
 
   if (!type) {
     throw createError(
-      `"${file.originalname}" is not a supported file. Use PDF, DOC, DOCX, XLSX, CSV, TXT, JPG, PNG, WebP, BMP or TIFF.`,
+      `"${file.originalname}" is not a supported file. Use PDF, Word (.doc/.docx), Excel (.xlsx/.xls), CSV/TSV, JSON/XML/HTML/RTF/TXT, or images (JPG, PNG, WebP, HEIC, AVIF, GIF, BMP, TIFF).`,
     );
   }
 
@@ -247,8 +330,12 @@ const readFile = async (file) => {
         const pages = await pdfToImages(file.buffer);
 
         if (!pages.length) {
+          if (text.trim().length >= 10) {
+            result.text = text;
+            break;
+          }
           throw createError(
-            `"${file.originalname}" looks like a scanned PDF with no text, and the server cannot convert it to images (install poppler-utils). Upload a photo of the bill instead.`,
+            `"${file.originalname}" looks like a scanned PDF with no readable text, and the server cannot rasterize it (install poppler-utils). Upload photos/screenshots of the bill instead.`,
             422,
           );
         }
@@ -272,6 +359,29 @@ const readFile = async (file) => {
 
       case "xlsx":
         result.text = tidy(await xlsxText(file.buffer));
+        break;
+
+      case "xls":
+        result.text = tidy(xlsFallbackText(file.buffer));
+        break;
+
+      case "json": {
+        const raw = file.buffer.toString("utf8");
+        try {
+          result.text = tidy(JSON.stringify(JSON.parse(raw), null, 2));
+        } catch {
+          result.text = tidy(raw);
+        }
+        break;
+      }
+
+      case "xml":
+      case "html":
+        result.text = tidy(stripMarkup(file.buffer.toString("utf8")));
+        break;
+
+      case "rtf":
+        result.text = tidy(stripRtf(file.buffer.toString("utf8")));
         break;
 
       default:

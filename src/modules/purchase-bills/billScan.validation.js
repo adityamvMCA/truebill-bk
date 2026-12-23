@@ -12,12 +12,19 @@ const optionalText = (max) => Joi.string().trim().max(max).allow("", null);
 
 const newSupplier = Joi.object({
   supplierName: Joi.string().trim().min(2).max(150).required(),
+  supplierType: Joi.string().valid("Business", "Individual").default("Business"),
   gstNo: Joi.string()
     .trim()
     .uppercase()
     .pattern(GSTIN)
     .allow("", null)
     .messages({ "string.pattern.base": "Supplier GSTIN is not valid" }),
+  pan: Joi.string()
+    .trim()
+    .uppercase()
+    .pattern(/^[A-Z]{5}\d{4}[A-Z]$/)
+    .allow("", null)
+    .messages({ "string.pattern.base": "Supplier PAN must look like ABCDE1234F" }),
   phone: optionalText(20),
   email: optionalText(120),
   billingAddress: optionalText(300),
@@ -41,6 +48,12 @@ const newProduct = Joi.object({
   hsnSacCode: Joi.string().trim().uppercase().pattern(/^[A-Z0-9]{2,20}$/).allow("", null),
   gstRate: Joi.number().valid(...GST_RATES).strict().default(0),
   purchasePrice: Joi.number().min(0).max(1000000000).precision(2).strict().default(0),
+  salePrice: Joi.number().min(0).max(1000000000).precision(2).strict().default(0),
+  mrp: Joi.number().min(0).max(1000000000).precision(2).allow(null).optional(),
+  barcode: optionalText(64),
+  category: optionalText(100),
+  brand: optionalText(100),
+  description: optionalText(1000),
 }).unknown(false);
 
 const productRef = Joi.object({
@@ -58,6 +71,15 @@ const item = Joi.object({
   taxCreditEligible: Joi.boolean().strict().default(false),
 }).unknown(false);
 
+const tdsSchema = Joi.object({
+  natureId: objectId.required(),
+  deducteeType: Joi.string().valid("COMPANY", "INDIVIDUAL").required(),
+  pan: Joi.string().trim().uppercase().allow("", null).optional(),
+})
+  .allow(null)
+  .optional()
+  .unknown(false);
+
 const confirmScanSchema = Joi.object({
   supplier: supplierRef.required(),
   supplierInvoiceNumber: Joi.string().trim().max(100).required(),
@@ -68,6 +90,15 @@ const confirmScanSchema = Joi.object({
   paymentTerms: Joi.string().trim().max(100).default("Due on Receipt"),
   taxMode: Joi.string().valid("NONE", "INTRASTATE", "INTERSTATE", "INTRA_STATE", "INTER_STATE").required(),
   updateStock: Joi.boolean().strict().default(false),
+  billType: optionalText(40),
+  poNumber: optionalText(100),
+  challanNumber: optionalText(100),
+  ewayBillNumber: optionalText(60),
+  vehicleNumber: optionalText(40),
+  placeOfSupply: optionalText(100),
+  reverseCharge: Joi.boolean().default(false),
+  roundOff: Joi.number().min(-1000).max(1000).allow(null).optional(),
+  tds: tdsSchema,
   items: Joi.array().items(item).min(1).max(200).required(),
   notes: optionalText(1000),
 }).unknown(false);

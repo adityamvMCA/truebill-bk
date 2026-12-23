@@ -254,8 +254,9 @@ const resolveSupplier = async ({ models, tenant, tenantId, userId, ipAddress, su
     ipAddress,
     payload: compact({
       supplierName: data.supplierName.trim(),
-      supplierType: "Business",
+      supplierType: data.supplierType === "Individual" ? "Individual" : "Business",
       gstNo: data.gstNo ? String(data.gstNo).toUpperCase() : undefined,
+      pan: data.pan ? String(data.pan).toUpperCase() : undefined,
       phone: phone.length >= 10 ? phone.slice(-10) : undefined,
       email: data.email ? String(data.email).trim().toLowerCase() : undefined,
       billingAddress: data.billingAddress,
@@ -289,7 +290,12 @@ const createProductSafely = async ({ tenant, userId, ipAddress, data, warnings }
     hsnSacCode: data.hsnSacCode,
     gstRate: data.gstRate ?? 0,
     purchasePrice: data.purchasePrice ?? 0,
-    salePrice: 0,
+    salePrice: data.salePrice ?? 0,
+    mrp: data.mrp !== undefined && data.mrp !== null && Number(data.mrp) >= 0 ? Number(data.mrp) : undefined,
+    barcode: data.barcode ? String(data.barcode).trim() : undefined,
+    category: data.category ? String(data.category).trim() : undefined,
+    brand: data.brand ? String(data.brand).trim() : undefined,
+    description: data.description ? String(data.description).trim() : undefined,
     openingStock: 0,
     status: "ACTIVE",
   });
@@ -299,7 +305,14 @@ const createProductSafely = async ({ tenant, userId, ipAddress, data, warnings }
   try {
     return await productService.createProduct({ tenant, userId, ipAddress, payload: base });
   } catch (error) {
-    // The HSN/SAC master may not contain this code. Keep the bill moving, but tell the user.
+    // The HSN/SAC master or duplicate barcode may reject; recover gracefully and warn the user.
+    if (base.barcode && /barcode/i.test(error.message || "")) {
+      const { barcode, ...withoutBarcode } = base;
+      warnings.push(
+        `Barcode "${barcode}" conflicted for "${base.name}" (${error.message}). Created product without barcode.`,
+      );
+      return productService.createProduct({ tenant, userId, ipAddress, payload: withoutBarcode });
+    }
     if (base.hsnSacCode && /hsn|sac/i.test(error.message || "")) {
       const { hsnSacCode, ...withoutHsn } = base;
 
@@ -410,6 +423,22 @@ const confirmScan = async ({ tenant, userId, payload, ipAddress }) => {
     created,
   });
 
+  const extraMeta = [
+    payload.billType && payload.billType !== "TAX_INVOICE" ? `Bill Type: ${payload.billType.replace(/_/g, " ")}` : null,
+    payload.poNumber ? `PO No: ${payload.poNumber}` : null,
+    payload.challanNumber ? `Challan/LR No: ${payload.challanNumber}` : null,
+    payload.ewayBillNumber ? `E-Way Bill: ${payload.ewayBillNumber}` : null,
+    payload.vehicleNumber ? `Vehicle No: ${payload.vehicleNumber}` : null,
+    payload.placeOfSupply ? `Place of Supply: ${payload.placeOfSupply}` : null,
+    payload.reverseCharge ? "Reverse Charge (RCM): Yes" : null,
+    payload.roundOff ? `Bill Round-Off: ${payload.roundOff}` : null,
+  ].filter(Boolean);
+
+  const combinedNotes = [payload.notes, extraMeta.length ? extraMeta.join(" | ") : null]
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 1000);
+
   const bill = await purchaseBillService.createPurchaseBill({
     tenant,
     userId,
@@ -422,7 +451,8 @@ const confirmScan = async ({ tenant, userId, payload, ipAddress }) => {
       paymentTerms: payload.paymentTerms,
       taxMode: payload.taxMode,
       updateStock: payload.updateStock,
-      notes: payload.notes || null,
+      notes: combinedNotes || null,
+      ...(payload.tds ? { tds: payload.tds } : {}),
       action: "SAVE_AND_POST",
       items: payload.items.map((item, index) => ({
         productId: productIds[index],

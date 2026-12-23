@@ -163,36 +163,62 @@ const normalizeExtraction = (raw) => {
 
   const supplier = {
     name: text(supplierRaw.name, 150),
+    supplierType: supplierRaw.supplierType === "Individual" ? "Individual" : "Business",
     gstin,
-    pan: gstin ? gstin.slice(2, 12) : text(supplierRaw.pan, 12).toUpperCase(),
+    pan: gstin
+      ? gstin.slice(2, 12)
+      : (text(supplierRaw.pan, 12).toUpperCase().match(/[A-Z]{5}\d{4}[A-Z]/) || [""])[0],
     phone: phoneDigits.length >= 10 ? phoneDigits.slice(-10) : "",
     email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "",
     address: text(supplierRaw.address, 300),
     city: text(supplierRaw.city, 80),
     state: text(supplierRaw.state, 80) || stateFromGstin || "",
     pincode: (String(supplierRaw.pincode || "").match(/\d{6}/) || [""])[0],
+    creditDays: Math.min(Math.max(Math.round(toNumber(supplierRaw.creditDays) || 0), 0), 365),
   };
 
   if (!supplier.name) warnings.push("Supplier name could not be read from the bill.");
 
   /* ---- invoice ---- */
+  const VALID_BILL_TYPES = [
+    "TAX_INVOICE",
+    "BILL_OF_SUPPLY",
+    "CASH_MEMO",
+    "SERVICE_BILL",
+    "UTILITY_BILL",
+    "DEBIT_NOTE",
+    "RETAIL_RECEIPT",
+    "OTHER",
+  ];
+  const rawBillType = text(invoiceRaw.billType, 30).toUpperCase().replace(/\s+/g, "_");
   const invoice = {
     number: cleanField(invoiceRaw.number, 100),
     date: parseDate(invoiceRaw.date),
     dueDate: parseDate(invoiceRaw.dueDate),
     paymentTerms: cleanField(invoiceRaw.paymentTerms, 100),
+    billType: VALID_BILL_TYPES.includes(rawBillType) ? rawBillType : gstin ? "TAX_INVOICE" : "OTHER",
+    poNumber: cleanField(invoiceRaw.poNumber, 100),
+    challanNumber: cleanField(invoiceRaw.challanNumber, 100),
+    ewayBillNumber: cleanField(invoiceRaw.ewayBillNumber, 60),
+    vehicleNumber: cleanField(invoiceRaw.vehicleNumber, 40).toUpperCase(),
+    placeOfSupply: cleanField(invoiceRaw.placeOfSupply, 100),
+    reverseCharge: Boolean(invoiceRaw.reverseCharge),
+    taxInclusive: Boolean(invoiceRaw.taxInclusive),
   };
 
-  if (!invoice.number) warnings.push("Supplier invoice number could not be read.");
+  if (!invoice.number) warnings.push("Supplier invoice number was not printed; you can enter it or generate a Cash/Bill ref.");
   if (!invoice.date) warnings.push("Invoice date could not be read. Today's date was used.");
   if (invoice.date && invoice.dueDate && invoice.dueDate < invoice.date) invoice.dueDate = null;
 
   /* ---- totals + tax mode ---- */
   const totals = {
     taxable: toNumber(totalsRaw.taxable),
+    discountTotal: toNumber(totalsRaw.discountTotal),
+    freightCharges: toNumber(totalsRaw.freightCharges),
     cgst: toNumber(totalsRaw.cgst),
     sgst: toNumber(totalsRaw.sgst),
     igst: toNumber(totalsRaw.igst),
+    cess: toNumber(totalsRaw.cess),
     roundOff: toNumber(totalsRaw.roundOff),
     total: toNumber(totalsRaw.total),
   };
@@ -279,18 +305,109 @@ const normalizeExtraction = (raw) => {
     let hsnSac = String(source.hsnSac ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (hsnSac.length < 2 || hsnSac.length > 20) hsnSac = "";
 
+    const mrp = toNumber(source.mrp);
+    const salePrice = toNumber(source.salePrice);
+
     items.push({
       description: description || "Item",
+      sku: cleanField(source.sku, 50),
+      barcode: cleanField(source.barcode, 64),
+      brand: cleanField(source.brand, 100),
+      category: cleanField(source.category, 100),
       hsnSac,
       quantity,
       unit: normalizeUnit(source.unit),
       unitRate: round(Math.min(rate, 1000000000), 2),
+      mrp: mrp !== null && mrp >= 0 ? round(Math.min(mrp, 1000000000), 2) : null,
+      salePrice: salePrice !== null && salePrice >= 0 ? round(Math.min(salePrice, 1000000000), 2) : null,
       discountPercent: round(discountPercent, 2),
       gstRate,
       amount,
       suggestedType: hsnSac.startsWith("99") || SERVICE_WORDS.test(description) ? "SERVICE" : "GOODS",
       flags,
     });
+  }
+
+  // Handle freight / packing / extra charge extracted only in totals
+  if (
+    totals.freightCharges > 0 &&
+    !items.some((it) => SERVICE_WORDS.test(it.description))
+  ) {
+    items.push({
+      description: "Freight & Other Charges",
+      sku: "",
+      barcode: "",
+      brand: "",
+      category: "",
+      hsnSac: "9965",
+      quantity: 1,
+      unit: "NOS",
+      unitRate: round(totals.freightCharges, 2),
+      mrp: null,
+      salePrice: null,
+      discountPercent: 0,
+      gstRate: overallRate ?? 0,
+      amount: round(totals.freightCharges, 2),
+      suggestedType: "SERVICE",
+      flags: ["Added from bill freight/other charges"],
+    });
+  }
+
+  // Synthesize a summary line for lump-sum / utility / service / cash bills with no item rows
+  if (!items.length && (totals.taxable > 0 || totals.total > 0)) {
+    const inferredTaxable =
+      totals.taxable > 0
+        ? totals.taxable
+        : Math.max(0, (totals.total || 0) - totalTax - (totals.roundOff || 0));
+    const synthRate = round(inferredTaxable, 2);
+    items.push({
+      description: `${supplier.name ? `${supplier.name} - ` : ""}Purchase / Service Bill`.slice(0, 200),
+      sku: "",
+      barcode: "",
+      brand: "",
+      category: "",
+      hsnSac: "",
+      quantity: 1,
+      unit: "NOS",
+      unitRate: synthRate,
+      mrp: null,
+      salePrice: null,
+      discountPercent: 0,
+      gstRate: overallRate ?? 0,
+      amount: synthRate,
+      suggestedType: "SERVICE",
+      flags: ["Synthesized from bill totals"],
+    });
+  }
+
+  /*
+   * Auto-convert tax-inclusive line rates when the bill printed inclusive prices
+   * (line sum equals grand total instead of taxable subtotal).
+   */
+  if (taxMode !== "NONE" && items.length && totalTax > 0 && totals.total > 0) {
+    const lineBase = (item) => item.quantity * item.unitRate * (1 - item.discountPercent / 100);
+    const linesSum = items.reduce((sum, item) => sum + lineBase(item), 0);
+    const taxableRef = totals.taxable > 0 ? totals.taxable : Math.max(0, totals.total - totalTax);
+    const looksInclusive =
+      invoice.taxInclusive ||
+      (linesSum > taxableRef + 1 &&
+        Math.abs(linesSum - totals.total) <= Math.max(2, totals.total * 0.015));
+
+    if (looksInclusive) {
+      let convertedAny = false;
+      for (const item of items) {
+        const ratePct = item.gstRate || overallRate || 0;
+        if (ratePct > 0 && item.unitRate > 0) {
+          item.unitRate = round(item.unitRate / (1 + ratePct / 100), 2);
+          item.amount = round(item.quantity * item.unitRate * (1 - item.discountPercent / 100), 2);
+          item.flags.push("Converted from GST-inclusive rate");
+          convertedAny = true;
+        }
+      }
+      if (convertedAny) {
+        warnings.push("Item rates appeared GST-inclusive and were converted to base taxable rates.");
+      }
+    }
   }
 
   /*
