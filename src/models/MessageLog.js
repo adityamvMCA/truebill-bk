@@ -5,6 +5,8 @@ const schema = new mongoose.Schema(
     tenantId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
     channel: { type: String, enum: ["whatsapp", "email"], required: true },
     kind: { type: String, enum: ["invoice", "reminder", "message"], required: true },
+    docType: { type: String, default: null },
+    templateName: { type: String, default: null },
     mode: { type: String, enum: ["manual", "business"], default: "business" },
     to: String,
     customerName: String,

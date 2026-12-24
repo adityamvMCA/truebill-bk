@@ -24,6 +24,16 @@ const createDeliveryNote = async (req, res, next) => {
       payload: req.validatedBody,
     });
 
+    if (deliveryNote?.deliveryNoteNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "delivery",
+        ref: deliveryNote.deliveryNoteNumber,
+        isAuto: true,
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: "Delivery Note created successfully",
@@ -44,6 +54,16 @@ const createDeliveryNoteFromOrder = async (req, res, next) => {
 
       payload: req.validatedBody,
     });
+
+    if (deliveryNote?.deliveryNoteNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "delivery",
+        ref: deliveryNote.deliveryNoteNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(201).json({
       success: true,

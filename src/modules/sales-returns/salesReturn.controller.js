@@ -17,6 +17,16 @@ const createSalesReturn = async (req, res, next) => {
       payload: req.body,
     });
 
+    if (salesReturn?.returnNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesReturn",
+        ref: salesReturn.returnNumber,
+        isAuto: true,
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: "Sales return created successfully",

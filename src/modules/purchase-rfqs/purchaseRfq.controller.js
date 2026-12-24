@@ -1,4 +1,5 @@
 const service = require("./purchaseRfq.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const getContext = (req) => ({
   tenant: req.tenant,
@@ -13,6 +14,16 @@ const writeHandler =
   async (req, res, next) => {
     try {
       const data = await service[method](getContext(req));
+
+      if (["createRfq", "issueRfq"].includes(method) && data?.rfqNumber) {
+        queueDocumentShare({
+          tenant: req.tenant,
+          userId: req.user.userId,
+          docType: "purchaseRfq",
+          ref: data.rfqNumber,
+          isAuto: true,
+        });
+      }
 
       return res.status(statusCode).json({
         success: true,

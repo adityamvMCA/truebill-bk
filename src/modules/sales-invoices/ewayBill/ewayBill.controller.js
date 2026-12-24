@@ -1,4 +1,5 @@
 const service = require("./ewayBill.service");
+const { queueDocumentShare } = require("../../../services/documents/documentShare.service");
 
 const getRequestContext = (req) => ({
   tenant: req.tenant,
@@ -7,12 +8,25 @@ const getRequestContext = (req) => ({
   invoiceNumber: req.validatedParams.invoiceNumber,
 });
 
-const respond = (message, run) => async (req, res, next) => {
+const respond = (message, run, { autoShare = false } = {}) => async (req, res, next) => {
   try {
     const invoice = await run({
       ...getRequestContext(req),
       payload: req.validatedBody || req.body,
     });
+
+    if (
+      invoice?.invoiceNumber &&
+      (autoShare || invoice?.ewayBill?.ewayBillNo || invoice?.ewayBillNumber)
+    ) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "eway",
+        ref: invoice.invoiceNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -32,6 +46,7 @@ const saveDetails = respond(
 const recordGenerated = respond(
   "E-way bill recorded successfully",
   service.recordGenerated,
+  { autoShare: true },
 );
 
 const updateVehicle = respond(
@@ -69,6 +84,7 @@ const exportPortalJson = async (req, res, next) => {
 const generateViaGsp = respond(
   "E-way bill generated via GSP successfully",
   service.generateViaGsp,
+  { autoShare: true },
 );
 
 module.exports = {

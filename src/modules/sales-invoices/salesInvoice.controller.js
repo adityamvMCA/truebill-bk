@@ -150,6 +150,16 @@ const postSalesInvoice = async (req, res, next) => {
       invoiceNumber: getInvoiceNumber(req),
     });
 
+    if (invoice?.invoiceNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "invoice",
+        ref: invoice.invoiceNumber,
+        isAuto: true,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: "Sales invoice posted successfully",

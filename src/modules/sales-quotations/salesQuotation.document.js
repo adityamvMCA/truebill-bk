@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 const { buildDocHandler } = require("../../services/documents/documentHelpers");
 
-module.exports = buildDocHandler({
+const base = buildDocHandler({
   docType: "salesQuotation",
   printKind: "salesQuotation",
   permission: "salesQuotation.view",
@@ -36,3 +36,22 @@ module.exports = buildDocHandler({
       .lean();
   },
 });
+
+module.exports = {
+  ...base,
+  number: (doc) =>
+    doc?.revision && Number(doc.revision) > 1
+      ? `${doc.quotationNumber}/R${doc.revision}`
+      : String(doc?.quotationNumber || doc?._id || ""),
+  filename: (doc) =>
+    doc?.revision && Number(doc.revision) > 1
+      ? `Quotation-${doc.quotationNumber}-R${doc.revision}.pdf`
+      : `Quotation-${doc?.quotationNumber || doc?._id || "Doc"}.pdf`,
+  logFields: (doc) => ({
+    ...base.logFields(doc),
+    invoiceNumber:
+      doc?.revision && Number(doc.revision) > 1
+        ? `${doc.quotationNumber}/R${doc.revision}`
+        : String(doc?.quotationNumber || doc?._id || ""),
+  }),
+};

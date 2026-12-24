@@ -112,19 +112,19 @@ const renderDocumentPdf = async ({ tenantId, docType, ref }) => {
   }
 };
 
-/* -> JPEG Buffer of the top of the invoice for WhatsApp image headers */
+/* -> JPEG Buffer of the full invoice/document trimmed cleanly for WhatsApp image headers */
 const renderDocumentImage = async ({ tenantId, docType, ref }) => {
   if (!process.env.FRONTEND_URL) throw new Error("FRONTEND_URL is missing");
 
   const token = createDocToken({ tenantId, docType, ref, ttlMinutes: 10 });
-  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}?render=pdf`;
+  const url = `${process.env.FRONTEND_URL.replace(/\/$/, "")}/print/${docType}/${encodeURIComponent(token)}?render=image`;
 
   await acquire();
   let page;
   try {
     const browser = await getBrowser();
     page = await browser.newPage();
-    await page.setViewport({ width: 1100, height: 1400 });
+    await page.setViewport({ width: 1280, height: 1600, deviceScaleFactor: 2 });
     await page.emulateMediaType("screen");
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
@@ -138,10 +138,49 @@ const renderDocumentImage = async ({ tenantId, docType, ref }) => {
       /* proceed with current DOM if timeout */
     }
 
+    // Collapse full-page A4 filler spacing so single/few-item documents have no blank middle gap
+    // and wrap tightly around the full document (header -> items -> totals/QR -> signatory).
+    await page
+      .addStyleTag({
+        content: `
+          html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+          .public-doc-toolbar, .no-print { display: none !important; }
+          .public-doc-viewport { padding: 0 !important; margin: 0 !important; background: #ffffff !important; }
+          .public-doc-body { box-shadow: none !important; border-radius: 0 !important; max-width: none !important; width: auto !important; margin: 0 !important; }
+          .doc, .doc[data-paper] { min-height: 0 !important; height: auto !important; }
+          .doc .grow, .doc .xd-grow { flex: 0 0 auto !important; }
+          .doc .grow table.items { flex: 0 0 auto !important; }
+          .doc tr.fill { display: none !important; }
+        `,
+      })
+      .catch(() => {});
+
+    // Allow layout & images/QR to settle after compact styles are injected
+    await page
+      .evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      )
+      .catch(() => {});
+
+    const docEl = await page.$(".doc");
+    if (docEl) {
+      const box = await docEl.boundingBox();
+      if (box && box.width > 50 && box.height > 50) {
+        const image = await docEl.screenshot({
+          type: "jpeg",
+          quality: 88,
+        });
+        return Buffer.from(image);
+      }
+    }
+
     const image = await page.screenshot({
       type: "jpeg",
-      quality: 85,
-      clip: { x: 0, y: 0, width: 1100, height: 950 },
+      quality: 88,
+      fullPage: true,
     });
     return Buffer.from(image);
   } finally {

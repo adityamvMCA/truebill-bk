@@ -1,4 +1,5 @@
 const billScanService = require("./billScan.service");
+const { queueDocumentShare } = require("../../services/documents/documentShare.service");
 
 const scanBill = async (req, res, next) => {
   try {
@@ -21,6 +22,16 @@ const confirmScan = async (req, res, next) => {
       payload: req.body,
       ipAddress: req.ip,
     });
+
+    if (result?.bill?.status === "POSTED" && result?.bill?.billNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "purchaseBill",
+        ref: result.bill.billNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(201).json({
       success: true,

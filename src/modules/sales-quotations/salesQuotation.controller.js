@@ -16,6 +16,19 @@ const createQuotation = async (req, res, next) => {
       payload: req.body,
     });
 
+    if (quotation?.quotationNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesQuotation",
+        ref:
+          quotation.revision && Number(quotation.revision) > 1
+            ? `${quotation.quotationNumber}/R${quotation.revision}`
+            : quotation.quotationNumber,
+        isAuto: true,
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: "Sales quotation draft created successfully",
@@ -90,7 +103,10 @@ const issueQuotation = async (req, res, next) => {
         tenant: req.tenant,
         userId: req.user.userId,
         docType: "salesQuotation",
-        ref: quotation.quotationNumber,
+        ref:
+          quotation.revision && Number(quotation.revision) > 1
+            ? `${quotation.quotationNumber}/R${quotation.revision}`
+            : quotation.quotationNumber,
         isAuto: true,
       });
     }
@@ -112,6 +128,19 @@ const createRevision = async (req, res, next) => {
       quotationId: getQuotationId(req),
       payload: req.body,
     });
+
+    if (quotation?.quotationNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesQuotation",
+        ref:
+          quotation.revision && Number(quotation.revision) > 1
+            ? `${quotation.quotationNumber}/R${quotation.revision}`
+            : quotation.quotationNumber,
+        isAuto: true,
+      });
+    }
 
     return res.status(201).json({
       success: true,

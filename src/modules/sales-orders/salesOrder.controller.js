@@ -127,6 +127,16 @@ const confirmSalesOrder = async (
         version: req.validatedBody.version,
       });
 
+    if (order?.orderNumber) {
+      queueDocumentShare({
+        tenant: req.tenant,
+        userId: req.user.userId,
+        docType: "salesOrder",
+        ref: order.orderNumber,
+        isAuto: true,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message:

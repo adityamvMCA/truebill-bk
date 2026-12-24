@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const { getReadyTenantConnection } = require("../../../tenancy/tenantConnectionManager");
 const { getTenantAccountingModels } = require("../../../tenancy/tenantAccountingModels");
 const salesInvoiceService = require("../salesInvoice.service");
+const { queueDocumentShare } = require("../../../services/documents/documentShare.service");
 
 const createError = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -198,6 +199,16 @@ const generateInvoiceFromProfile = async ({ tenant, userId, ipAddress, profileId
     profile.status = "COMPLETED";
   }
   await profile.save();
+
+  if (invoice?.invoiceNumber) {
+    queueDocumentShare({
+      tenant,
+      userId,
+      docType: "invoice",
+      ref: invoice.invoiceNumber,
+      isAuto: true,
+    });
+  }
 
   return { profile: profile.toObject(), invoice };
 };

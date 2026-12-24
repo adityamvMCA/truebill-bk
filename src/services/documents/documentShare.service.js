@@ -105,6 +105,7 @@ const shareDocumentOnWhatsApp = async ({
     tenantId,
     channel: "whatsapp",
     kind: def.messageKind,
+    docType,
     mode: "business",
     createdBy: userId,
     ...def.logFields(doc),
@@ -114,13 +115,19 @@ const shareDocumentOnWhatsApp = async ({
 
   try {
     if (!force) {
-      const already = await MessageLog.exists({
+      const duplicateFilter = {
         tenantId,
         channel: "whatsapp",
-        kind: def.messageKind,
         invoiceNumber: logBase.invoiceNumber,
         status: { $ne: "failed" },
-      });
+        ...(docType === "eway"
+          ? { docType: "eway" }
+          : {
+              kind: def.messageKind,
+              $or: [{ docType }, { docType: { $exists: false } }, { docType: null }],
+            }),
+      };
+      const already = await MessageLog.exists(duplicateFilter);
       if (already) throw httpError("Already sent on WhatsApp.", 409);
     }
 
@@ -148,6 +155,7 @@ const shareDocumentOnWhatsApp = async ({
 
     const templateName = templateOverride?.name || template?.name || desiredTemplateName;
     const language = templateOverride?.language || rule.language || template?.language || "en";
+    logBase.templateName = templateName;
 
     const buildHeader = async (kind) => {
       if (kind === "document") {
@@ -168,9 +176,12 @@ const shareDocumentOnWhatsApp = async ({
           return { type: "image", id: mediaId };
         } catch (err) {
           console.warn("[share] screenshot failed, falling back to link:", err.message);
+          const safeLogo = /^https?:\/\//i.test(String(tenant?.logo || "").trim())
+            ? String(tenant.logo).trim()
+            : "https://truebill.trustiqtech.com/truebill-icon-192.png";
           return {
             type: "image",
-            link: tenant?.logo || "https://truebill.trustiqtech.com/assets/bill-header.png",
+            link: safeLogo,
           };
         }
       }
@@ -259,7 +270,7 @@ const shareDocumentOnWhatsApp = async ({
               : urlButtonParams;
 
         let candidateHeaders = [header];
-        if (/header/i.test(details) || /format/i.test(details) || /image/i.test(details) || !match) {
+        if (/header|format|image|document/i.test(details) || errCode === 132018 || !match) {
           if (/image/i.test(details) && configuredHeaderType !== "image") {
             candidateHeaders = [await getHeader("image"), header, undefined];
           } else if (/document/i.test(details) && configuredHeaderType !== "document") {
@@ -270,8 +281,9 @@ const shareDocumentOnWhatsApp = async ({
             candidateHeaders = [
               header,
               configuredHeaderType !== "image" ? await getHeader("image") : undefined,
+              configuredHeaderType !== "document" ? await getHeader("document") : undefined,
               undefined,
-            ];
+            ].filter((v, idx, arr) => idx === arr.indexOf(v));
           }
         }
 
@@ -389,6 +401,7 @@ const shareDocumentOnWhatsApp = async ({
       await MessageLog.create({
         ...logBase,
         to,
+        templateName: logBase.templateName || undefined,
         status: "failed",
         error: error.message,
         costPaise: 0,
